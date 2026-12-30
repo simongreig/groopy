@@ -248,7 +248,18 @@ app.get('/api/contexts', requireAuth, async (req, res, next) => {
       client.photos
         .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
         .then((r) => ({ id, ...r.body }))
-        .catch(() => ({ id, pool: [], set: [] }))
+        .catch((err) => {
+          // Swallowed so one bad photo doesn't fail the batch, but logged so
+          // rate-limit hits are visible in the server logs.
+          const status = err.status ?? err.response?.status;
+          const flickrCode = err.body?.code ?? err.response?.body?.code;
+          if (status === 429 || flickrCode === 429) {
+            console.warn(`[contexts] Flickr 429 for photo ${id}`);
+          } else {
+            console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
+          }
+          return { id, pool: [], set: [] };
+        })
     );
 
     const byId = {};

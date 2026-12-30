@@ -64,24 +64,20 @@ export function usePhotos({ sort, page, perPage, groupId, text, retryKey = 0 }) 
 }
 
 /**
- * Fetch pool contexts for all photos in batches.
+ * Fetch pool contexts for all photos in small batches, so each tile's context
+ * arrives (and its spinner clears) as soon as its own batch comes back.
  *
- * All batches fire in parallel. Batch size scales with page size so smaller
- * pages use a single request, capped at MAX_BATCH_SIZE for large pages:
- *   25  photos → batch 25  → 1 request
- *   50  photos → batch 50  → 1 request
- *   100 photos → batch 50  → 2 requests
- *   200 photos → batch 50  → 4 requests
- *   500 photos → batch 50  → 10 requests
+ * Batches go through a small worker pool: at most MAX_REQUESTS_IN_FLIGHT
+ * requests are open at once, which caps how many Flickr calls one user can
+ * have in progress.
+ *   25  photos → 25 batches of 1
+ *   100 photos → 100 batches of 1, 4 in flight at a time
  *
  * @param {string[]} photoIds
  * @returns {{ contexts: Record<string, {pool, set}>, loading: boolean }}
  */
-const MAX_BATCH_SIZE = 50;
-
-function batchSize(total) {
-  return Math.min(total, MAX_BATCH_SIZE);
-}
+const MAX_BATCH_SIZE = 1;
+const MAX_REQUESTS_IN_FLIGHT = 4;
 
 export function useContexts(photoIds) {
   const [contexts, setContexts] = useState({});
@@ -101,37 +97,39 @@ export function useContexts(photoIds) {
     setLoading(true);
     setContexts({});
 
-    const size = batchSize(photoIds.length);
     const batches = [];
-    for (let i = 0; i < photoIds.length; i += size) {
-      batches.push(photoIds.slice(i, i + size));
+    for (let i = 0; i < photoIds.length; i += MAX_BATCH_SIZE) {
+      batches.push(photoIds.slice(i, i + MAX_BATCH_SIZE));
     }
 
+    const queue = [...batches];
     let settled = 0;
-    for (const batch of batches) {
-      fetch(`/api/contexts?ids=${batch.join(',')}`, { signal: controller.signal })
-        .then((r) => {
+
+    async function worker() {
+      while (queue.length && !controller.signal.aborted) {
+        const batch = queue.shift();
+        try {
+          const r = await fetch(`/api/contexts?ids=${batch.join(',')}`, { signal: controller.signal });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return r.json();
-        })
-        .then((data) => {
+          const data = await r.json();
           if (!controller.signal.aborted) {
             startTransition(() => {
               setContexts((prev) => ({ ...prev, ...data }));
             });
           }
-        })
-        .catch((err) => {
-          if (err.name !== 'AbortError') {
-            // Non-fatal: one batch failed, others still in flight
-          }
-        })
-        .finally(() => {
+        } catch (err) {
+          // Non-fatal: a failed batch leaves its tiles unclassified
+        } finally {
           settled++;
           if (settled === batches.length && !controller.signal.aborted) {
             setLoading(false);
           }
-        });
+        }
+      }
+    }
+
+    for (let w = 0; w < Math.min(MAX_REQUESTS_IN_FLIGHT, batches.length); w++) {
+      worker();
     }
 
     return () => controller.abort();
