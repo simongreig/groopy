@@ -9,7 +9,6 @@
  */
 
 import path from 'path';
-import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cookieSession from 'cookie-session';
@@ -34,7 +33,6 @@ const {
   FLICKR_PERMISSIONS = 'write',
   POST_AUTH_REDIRECT = '/',
   GROOPY_MSG = '',
-  ADMIN_TOKEN = '',
   PORT = 3000,
   NODE_ENV = 'development',
 } = process.env;
@@ -456,22 +454,14 @@ app.get('/api/message', (_req, res) => {
 
 // ── Admin: 429 counts ─────────────────────────────────────────────────────────
 //
-// GET /ops/<ADMIN_TOKEN>
+// GET /ops
 //
-// A secret, unlinked URL. Anything other than the exact token (or no token
-// configured) gets a plain 404, so the page's existence isn't revealed.
+// Read-only aggregate counts of Flickr 429s. Not linked from the site.
 // Server-rendered HTML, no client JS.
 
 const cloudwatch = new CloudWatchClient({});
 const SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
 let opsCache = null; // { at, data }
-
-function tokenMatches(given) {
-  if (!ADMIN_TOKEN || ADMIN_TOKEN.length < 20 || typeof given !== 'string') return false;
-  const a = crypto.createHash('sha256').update(given).digest();
-  const b = crypto.createHash('sha256').update(ADMIN_TOKEN).digest();
-  return crypto.timingSafeEqual(a, b);
-}
 
 async function dailyCounts(dimensions) {
   const end = new Date();
@@ -517,8 +507,7 @@ async function loadOps() {
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-app.get('/ops/:token', async (req, res) => {
-  if (!tokenMatches(req.params.token)) return res.status(404).type('text/plain').send('Not found');
+app.get('/ops', async (_req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
   try {
     const { days, sources } = await loadOps();

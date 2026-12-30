@@ -39,13 +39,6 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional site banner message.
-  AdminToken:
-    Type: String
-    NoEcho: true
-    Default: ''
-    Description: >
-      Secret path segment for the unlinked /ops/<token> admin page.
-      Empty (or shorter than 20 characters) disables the page.
 
 Conditions:
   HasPreviousSecret: !Not [!Equals [!Ref PreviousSessionSecret, '']]
@@ -94,7 +87,6 @@ Resources:
             - !Ref SessionSecret
           FLICKR_PERMISSIONS: !Ref FlickrPermissions
           GROOPY_MSG: !Ref GroopyMsg
-          ADMIN_TOKEN: !Ref AdminToken
       FunctionUrlConfig:
         AuthType: NONE
 
@@ -226,7 +218,7 @@ Resources:
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             # Managed: AllViewerExceptHostHeader (forwards cookies + query strings)
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
-          - PathPattern: /ops/*
+          - PathPattern: /ops
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
             AllowedMethods: [GET, HEAD, OPTIONS]

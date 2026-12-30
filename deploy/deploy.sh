@@ -31,12 +31,6 @@ if [ ! -f "$ENV_FILE" ]; then
   chmod 600 "$ENV_FILE"
 fi
 
-# Secret path for the unlinked /ops admin page: generate once, keep forever.
-# (Never printed here - run deploy/ops-url.sh to see the URL.)
-if ! grep -q '^ADMIN_TOKEN=' "$ENV_FILE"; then
-  echo "ADMIN_TOKEN=$(openssl rand -hex 24)" >> "$ENV_FILE"
-fi
-
 set -a; . "./${ENV_FILE}"; set +a
 
 : "${FLICKR_API_KEY:?Missing FLICKR_API_KEY in ${ENV_FILE}}"
@@ -80,7 +74,6 @@ sam deploy \
     "FlickrApiKey=${FLICKR_API_KEY}" \
     "FlickrApiSecret=${FLICKR_API_SECRET}" \
     "SessionSecret=${SESSION_SECRET}" \
-    "AdminToken=${ADMIN_TOKEN}" \
     ${PREVIOUS_SESSION_SECRET:+"PreviousSessionSecret=${PREVIOUS_SESSION_SECRET}"}
 
 output() {
