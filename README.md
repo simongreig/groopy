@@ -17,7 +17,7 @@ Flickr group manager — rewritten with modern tooling.
 ### 1. Install dependencies
 
 ```bash
-cd groopy-new
+cd groopy
 npm install
 ```
 
@@ -109,9 +109,9 @@ Requires the AWS CLI and SAM CLI, with credentials configured.
 secret, move the old value to `PREVIOUS_SESSION_SECRET`, set a new
 `SESSION_SECRET`, deploy, then remove the previous one on the next deploy.
 
-The stack name (`groopy-new`) is separate from anything else in your account,
+The stack name (`groopy-v3`) is separate from anything else in your account,
 so it runs alongside the original app. Tear it down with
-`aws cloudformation delete-stack --stack-name groopy-new` (empty the S3 bucket
+`aws cloudformation delete-stack --stack-name groopy-v3` (empty the S3 bucket
 first).
 
 ---
@@ -119,7 +119,7 @@ first).
 ## Project structure
 
 ```
-groopy-new/
+groopy/
 ├── deploy/
 │   ├── template.yaml     # SAM/CloudFormation: Lambda, S3, CloudFront
 │   ├── deploy.sh         # Build + deploy + upload static site

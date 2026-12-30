@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and deploy groopy-new to AWS (Lambda + S3 + CloudFront).
+# Build and deploy groopy v3 to AWS (Lambda + S3 + CloudFront).
 #
 # Usage: deploy/deploy.sh
 #
@@ -11,7 +11,7 @@
 # Optional: DOMAIN_NAME, STACK_NAME, AWS_REGION, PREVIOUS_SESSION_SECRET
 #
 # If the file doesn't exist yet it is created for you: the Flickr key/secret
-# are copied from groopy-new/.env and a fresh SESSION_SECRET is generated.
+# are copied from .env and a fresh SESSION_SECRET is generated.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -39,7 +39,7 @@ set -a; . "./${ENV_FILE}"; set +a
 : "${CERTIFICATE_ARN:?Missing CERTIFICATE_ARN - run deploy/request-cert.sh first}"
 
 DOMAIN_NAME="${DOMAIN_NAME:-new.flickrgroopy.net}"
-STACK_NAME="${STACK_NAME:-groopy-new}"
+STACK_NAME="${STACK_NAME:-groopy-v3}"
 AWS_REGION="${AWS_REGION:-eu-west-2}"
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 
