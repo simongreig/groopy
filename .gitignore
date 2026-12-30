@@ -7,3 +7,8 @@ data/flickr/.DS_Store
 .elasticbeanstalk/*
 !.elasticbeanstalk/*.cfg.yml
 !.elasticbeanstalk/*.global.yml
+
+# Secrets and dependencies
+.env*
+!.env.example
+node_modules/
