@@ -54,6 +54,9 @@ body {
 
 .photo-tile {
   position: relative;
+  /* Children size themselves in cqw, so borders and text scale with the tile.
+     Reference: a 150px tile, so 1cqw here = 1.5px at the smallest size. */
+  container-type: inline-size;
   /* square tile; grows with the screen via the grid column width */
   aspect-ratio: 1 / 1;
   overflow: hidden;
@@ -72,21 +75,21 @@ body {
   transition: opacity 1s linear;
 }
 
-.tile-overlay--move    { border: 20px solid var(--color-groopy-move); cursor: pointer; }
-.tile-overlay--add     { border: 20px solid var(--color-groopy-add);  cursor: pointer; }
-.tile-overlay--goodbye { border: 20px solid var(--color-groopy-bye); }
+.tile-overlay--move    { border: 13.33cqw solid var(--color-groopy-move); cursor: pointer; }
+.tile-overlay--add     { border: 13.33cqw solid var(--color-groopy-add);  cursor: pointer; }
+.tile-overlay--goodbye { border: 13.33cqw solid var(--color-groopy-bye); }
 
 .tile-label {
   position: absolute;
   bottom: 0;
   left: 0;
   right: 0;
-  height: 20px;
+  height: 13.33cqw;   /* 20px at 150px */
   opacity: 0.8;
   background-color: var(--color-groopy-dark);
   color: var(--color-groopy-gold);
-  font-size: 0.75rem;
-  padding: 0 4px;
+  font-size: 8cqw;    /* 12px at 150px */
+  padding: 0 2.67cqw; /* 4px at 150px */
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -96,8 +99,8 @@ body {
   position: absolute;
   top: 0;
   color: var(--color-groopy-gold);
-  font-size: 0.7rem;
-  padding: 2px 4px;
+  font-size: 7.47cqw;      /* 11.2px at 150px */
+  padding: 1.33cqw 2.67cqw; /* 2px 4px at 150px */
   pointer-events: none;
   user-select: none;
 }
@@ -106,18 +109,18 @@ body {
 
 .groopy-tooltip {
   position: absolute;
-  bottom: 24px;
+  bottom: 16cqw;   /* 24px at 150px */
   left: 50%;
   transform: translateX(-50%);
   background: rgba(10, 10, 12, 0.65);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   color: rgba(255, 255, 255, 0.9);
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 4cqw 6.67cqw;  /* 6px 10px at 150px */
+  border-radius: 4cqw;    /* 6px at 150px */
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.5);
-  font-size: 0.8rem;
+  font-size: 8.53cqw;   /* 12.8px at 150px */
   text-align: center;
   white-space: normal;
   max-width: 90%;
