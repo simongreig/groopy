@@ -197,7 +197,7 @@ Resources:
           AllowedMethods: [GET, HEAD, OPTIONS]
           Compress: true
           # Managed policy: CachingOptimized
-          CachePolicyId: 658327ea-f89d-4fec-ae4d-ddca25caa5be
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !GetAtt SpaRewriteFunction.FunctionARN
