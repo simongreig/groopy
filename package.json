@@ -1,21 +1,37 @@
 {
-  "name": "groopy_web_app",
-  "version": "0.0.2",
-  "description": "Groopy app",
+  "name": "groopy-new",
+  "version": "1.0.0",
+  "description": "Groopy – Flickr group manager (rewrite)",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "NODE_ENV=prod node ./bin/www",
-    "test": "NODE_ENV=local node ./bin/www"
+    "dev": "node --env-file=.env server/dev.js",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server/index.js"
   },
   "dependencies": {
-    "compression": "^1.6.1",
-    "cookie-parser": "^1.4.1",
-    "cookie-session": "^2.0.0-alpha.1",
-    "express": "^4.13.4",
-    "express-session": "^1.13.0",
-    "flickr-sdk": "^6.2.1",
-    "grant": "^5.4.21",
-    "habitat": "^3.1.2",
-    "helmet": "^7.0.0"
+    "compression": "^1.7.4",
+    "cookie-parser": "^1.4.6",
+    "cookie-session": "^2.1.1",
+    "express": "^4.19.2",
+    "flickr-sdk": "^6.3.0",
+    "helmet": "^7.1.0",
+    "passport": "^0.7.0",
+    "passport-flickr": "^0.2.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "autoprefixer": "^10.4.19",
+    "postcss": "^8.4.38",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.3"
   }
 }

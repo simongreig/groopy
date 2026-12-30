@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+/* ── Liquid Glass navbar ──────────────────────────────────────────────────── */
+.navbar-glass {
+  /* Frosted glass base — blurs whatever is scrolled beneath */
+  background: rgba(10, 10, 12, 0.55);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  /* Subtle highlight border to separate from content */
+  border-color: rgba(255, 255, 255, 0.08);
+  border-style: solid;
+  border-width: 0 0 1px 0; /* bottom only — overridden on footer */
+  /* Very faint inner glow at top edge */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Footer variant — border on top instead of bottom */
+footer.navbar-glass {
+  border-width: 1px 0 0 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Mobile slide-down panel inherits the same glass treatment */
+.navbar-glass .navbar-glass-panel {
+  background: rgba(10, 10, 12, 0.75);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* ── Page background ─────────────────────────────────────────────────────── */
+body {
+  background-color: #1a1a1a;
+}
+
+/* ── Custom theme tokens (Tailwind 4 @theme) ─────────────────────────────── */
+@theme {
+  --color-groopy-dark: #33332d;
+  --color-groopy-gold: #fff0a5;
+  --color-groopy-move: #468966;
+  --color-groopy-add:  #db4105;
+  --color-groopy-bye:  #80176B;
+  --color-groopy-blue: #005fdf;
+}
+
+/* ── Photo tile ───────────────────────────────────────────────────────────── */
+/* Grid — auto-fit so empty tracks collapse; tiles always fill the row */
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 2px;
+  width: 100%;
+  background-color: #1a1a1a; /* gap colour + empty trailing cells */
+}
+
+.photo-tile {
+  position: relative;
+  /* fixed 150px height matches the original exactly */
+  height: 150px;
+  overflow: hidden;
+  /* photo CDN URL is set as background-image via inline style,
+     matching the original div.bgimg approach */
+  background-size: cover;
+  background-position: center;
+  background-color: #1a1a1a; /* shown while CDN image is loading */
+  background-repeat: no-repeat;
+}
+
+.tile-overlay {
+  position: absolute;
+  inset: 0;
+  opacity: 0.8;
+  transition: opacity 1s linear;
+}
+
+.tile-overlay--move    { border: 20px solid var(--color-groopy-move); cursor: pointer; }
+.tile-overlay--add     { border: 20px solid var(--color-groopy-add);  cursor: pointer; }
+.tile-overlay--goodbye { border: 20px solid var(--color-groopy-bye); }
+
+.tile-label {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+  opacity: 0.8;
+  background-color: var(--color-groopy-dark);
+  color: var(--color-groopy-gold);
+  font-size: 0.75rem;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tile-corner {
+  position: absolute;
+  top: 0;
+  color: var(--color-groopy-gold);
+  font-size: 0.7rem;
+  padding: 2px 4px;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* ── Tooltip ─────────────────────────────────────────────────────────────── */
+
+.groopy-tooltip {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(10, 10, 12, 0.65);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  color: rgba(255, 255, 255, 0.9);
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.5);
+  font-size: 0.8rem;
+  text-align: center;
+  white-space: normal;
+  max-width: 90%;
+  width: max-content;
+  z-index: 40;
+  pointer-events: none;
+  animation: tooltipFadeIn 0.15s ease-out;
+}
+
+.groopy-tooltip-title {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.95);
+  word-break: break-word;
+}
+
+.groopy-tooltip-detail {
+  font-size: 0.7rem;
+  color: rgba(255, 255, 255, 0.6);
+  margin-top: 2px;
+}
+
+@keyframes tooltipFadeIn {
+  from { opacity: 0; transform: translate(-50%, 4px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes tileReveal {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+.photo-tile--loaded {
+  animation: tileReveal 0.4s linear;
+}
+
+.tile-spinner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.8);
+  transition: opacity 1s linear;
+}
+
+/* Move-triggered spinner fades in over 0.3s; placeholder spinner shows immediately */
+.tile-spinner--move.tile-spinner--in { animation: fadeIn 0.3s linear; }
+
+/* Error overlay fades in over 0.5s */
+.tile-error-fade { animation: fadeIn 0.5s linear; }

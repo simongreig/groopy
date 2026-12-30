@@ -1,0 +1,377 @@
+/**
+ * GROOPY — Express server
+ *
+ * Responsibilities:
+ *  - Serve the built React SPA from /dist
+ *  - OAuth flow via Passport + passport-flickr
+ *  - Proxy API calls to Flickr (so API keys never reach the browser)
+ *  - Store OAuth tokens server-side in the session (never in a client cookie)
+ */
+
+import path from 'path';
+import { fileURLToPath } from 'url';
+import express from 'express';
+import cookieSession from 'cookie-session';
+import passport from 'passport';
+import PassportFlickr from 'passport-flickr';
+const FlickrStrategy = PassportFlickr.Strategy;
+import helmet from 'helmet';
+import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import Flickr from 'flickr-sdk';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// ── Config ──────────────────────────────────────────────────────────────────
+
+const {
+  FLICKR_API_KEY,
+  FLICKR_API_SECRET,
+  SESSION_SECRETS = 'dev-secret-change-me',
+  APP_ORIGIN = 'http://localhost:3000',
+  FLICKR_PERMISSIONS = 'write',
+  POST_AUTH_REDIRECT = '/',
+  GROOPY_MSG = '',
+  PORT = 3000,
+  NODE_ENV = 'development',
+} = process.env;
+
+if (!FLICKR_API_KEY || !FLICKR_API_SECRET) {
+  console.error('ERROR: FLICKR_API_KEY and FLICKR_API_SECRET must be set.');
+  process.exit(1);
+}
+
+const isProd = NODE_ENV === 'production';
+const CALLBACK_URL = `${APP_ORIGIN}/auth/flickr/callback`;
+
+// Session secrets support rotation: first = active, rest = legacy
+const sessionSecrets = SESSION_SECRETS.split(',').map((s) => s.trim());
+
+// ── Passport ─────────────────────────────────────────────────────────────────
+
+passport.use(
+  new FlickrStrategy(
+    {
+      consumerKey: FLICKR_API_KEY,
+      consumerSecret: FLICKR_API_SECRET,
+      callbackURL: CALLBACK_URL,
+      userAuthorizationURL: `https://www.flickr.com/services/oauth/authorize?perms=${FLICKR_PERMISSIONS}`,
+    },
+    function verify(_token, _tokenSecret, profile, done) {
+      // Store the minimum needed to make Flickr API calls
+      return done(null, {
+        nsid: profile.id,
+        username: profile.displayName,
+        token: _token,
+        tokenSecret: _tokenSecret,
+      });
+    }
+  )
+);
+
+// Store the full user object in the session
+passport.serializeUser((user, done) => done(null, user));
+passport.deserializeUser((user, done) => done(null, user));
+
+// ── App ───────────────────────────────────────────────────────────────────────
+
+const app = express();
+
+// Behind CloudFront / a reverse proxy the request arrives as plain HTTP.
+// Trusting the proxy lets Express see the original HTTPS protocol, which is
+// required for `secure` cookies to be set.
+if (isProd) app.set('trust proxy', 1);
+
+// Security headers — only apply in production.
+// In development, Helmet's CSP blocks Vite's inline bootstrap script.
+if (isProd) {
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          imgSrc: ["'self'", 'data:', 'https://*.staticflickr.com', 'https://farm*.staticflickr.com'],
+          connectSrc: ["'self'", 'ws://localhost:*'],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+        },
+      },
+    })
+  );
+}
+app.use(compression());
+app.use(cookieParser());
+app.use(express.json());
+
+// Session — stored in a signed, httpOnly cookie, so the server stays stateless
+// (restarts and multiple Lambda instances all share the same session).
+app.use(
+  cookieSession({
+    name: 'groopy.sid',
+    keys: sessionSecrets, // first = signs new cookies, rest = still accepted
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    maxAge: 28 * 24 * 60 * 60 * 1000, // 28 days
+  })
+);
+
+// Passport 0.6+ calls req.session.regenerate() / save(), which cookie-session
+// doesn't provide. With a cookie there is nothing server-side to regenerate,
+// so these are no-ops.
+app.use((req, _res, next) => {
+  if (req.session && !req.session.regenerate) {
+    req.session.regenerate = (cb) => cb();
+  }
+  if (req.session && !req.session.save) {
+    req.session.save = (cb) => cb();
+  }
+  next();
+});
+
+app.use(passport.initialize());
+app.use(passport.session());
+
+// ── Auth routes ───────────────────────────────────────────────────────────────
+
+app.get('/auth/flickr', passport.authenticate('flickr'));
+
+app.get(
+  '/auth/flickr/callback',
+  passport.authenticate('flickr', { failureRedirect: '/?error=auth_failed' }),
+  (req, res) => {
+    console.log(`Logged in: ${req.user.username} (${req.user.nsid})`);
+    res.redirect(POST_AUTH_REDIRECT);
+  }
+);
+
+app.get('/auth/logout', (req, res, next) => {
+  req.logout((err) => {
+    if (err) return next(err);
+    res.json({ ok: true });
+  });
+});
+
+// ── Auth guard middleware ─────────────────────────────────────────────────────
+
+function requireAuth(req, res, next) {
+  if (req.isAuthenticated()) return next();
+  res.status(401).json({ stat: 'fail', code: 401, message: 'Not authenticated' });
+}
+
+// ── Flickr client factory ─────────────────────────────────────────────────────
+
+function flickrClient(req) {
+  const { token, tokenSecret } = req.user;
+  return new Flickr(
+    Flickr.OAuth.createPlugin(FLICKR_API_KEY, FLICKR_API_SECRET, token, tokenSecret)
+  );
+}
+
+// ── API: current user ─────────────────────────────────────────────────────────
+
+app.get('/api/me', requireAuth, (req, res) => {
+  res.json({ nsid: req.user.nsid, username: req.user.username });
+});
+
+// ── API: search photos ────────────────────────────────────────────────────────
+//
+// GET /api/photos?sort=…&page=…&per_page=…&group_id=…&text=…
+//
+
+app.get('/api/photos', requireAuth, async (req, res, next) => {
+  try {
+    const params = {
+      api_key: FLICKR_API_KEY,
+      user_id: req.user.nsid,
+      privacy_filter: 1,
+      extras: 'views,url_q,count_faves',
+      per_page: Number(req.query.per_page) || 25,
+      page: Number(req.query.page) || 1,
+    };
+
+    if (req.query.sort)     params.sort = req.query.sort;
+    if (req.query.group_id) params.group_id = req.query.group_id;
+    if (req.query.text)     params.text = req.query.text;
+
+    const resp = await flickrClient(req).photos.search(params);
+    // Flickr sometimes returns rate-limit as a 200 with stat:fail + code:429
+    if (resp.body?.stat === 'fail' && resp.body?.code === 429) {
+      return res.status(503).json({
+        stat: 'fail',
+        code: 'rate_limited',
+        message: 'Flickr rate limit reached',
+      });
+    }
+    res.json(resp.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── API: batch pool contexts ──────────────────────────────────────────────────
+//
+// GET /api/contexts?ids=id1,id2,id3,…
+//
+// Returns { [photo_id]: { pool: […], set: […] } }
+// Replaces the old N+1 pattern of one /photo/:id call per photo.
+//
+
+app.get('/api/contexts', requireAuth, async (req, res, next) => {
+  try {
+    const ids = (req.query.ids || '').split(',').filter(Boolean);
+
+    if (ids.length === 0) {
+      return res.json({});
+    }
+
+    const client = flickrClient(req);
+    const results = await Promise.all(
+      ids.map((id) =>
+        client.photos
+          .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
+          .then((r) => ({ id, ...r.body }))
+          .catch(() => ({ id, pool: [], set: [] }))
+      )
+    );
+
+    const byId = {};
+    for (const r of results) {
+      byId[r.id] = { pool: r.pool || [], set: r.set || [] };
+    }
+
+    res.json(byId);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── API: move photo between groups ────────────────────────────────────────────
+//
+// POST /api/move  { photo_id, from_pool, to_pool }
+// Using POST because this is a mutating action.
+//
+
+app.post('/api/move', requireAuth, async (req, res, next) => {
+  try {
+    const { photo_id, from_pool, to_pool } = req.body;
+
+    if (!photo_id || !to_pool) {
+      return res.status(400).json({ stat: 'fail', message: 'photo_id and to_pool are required' });
+    }
+
+    const client = flickrClient(req);
+
+    // Add to the new group
+    const addResp = await client.groups.pools.add({
+      api_key: FLICKR_API_KEY,
+      photo_id,
+      group_id: to_pool,
+    });
+
+    // flickr-sdk throws for stat:fail, so this branch is a safety net only
+    if (addResp.body?.stat === 'fail') {
+      return res.json({ stat: 'fail', ...addResp.body, photo_id });
+    }
+
+    // Remove from the old group (if one was supplied)
+    if (from_pool && from_pool !== 'undefined') {
+      try {
+        await client.groups.pools.remove({
+          api_key: FLICKR_API_KEY,
+          photo_id,
+          group_id: from_pool,
+        });
+      } catch (_) {
+        // Removal failure is non-fatal — photo has already been added
+      }
+    }
+
+    res.json({ stat: 'ok', photo_id });
+  } catch (err) {
+    // flickr-sdk throws for stat:fail responses (e.g. "Photo already in pool").
+    // Extract the Flickr error code and return it as a clean JSON response
+    // so the client can show a tailored message instead of a generic 500.
+    const flickrCode = err.code ?? err.response?.body?.code;
+    const flickrMsg  = err.message ?? err.response?.body?.message;
+    if (flickrCode !== undefined && flickrCode !== null) {
+      return res.json({ stat: 'fail', code: flickrCode, message: flickrMsg, photo_id: req.body.photo_id });
+    }
+    next(err);
+  }
+});
+
+// ── API: join a group ─────────────────────────────────────────────────────────
+//
+// POST /api/group/join  { group_id }
+//
+
+app.post('/api/group/join', requireAuth, async (req, res, next) => {
+  try {
+    const { group_id } = req.body;
+
+    if (!group_id) {
+      return res.status(400).json({ stat: 'fail', message: 'group_id is required' });
+    }
+
+    const resp = await flickrClient(req).groups.join({
+      api_key: FLICKR_API_KEY,
+      group_id,
+    });
+
+    res.json({ ...resp.body, group_id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── API: site message ─────────────────────────────────────────────────────────
+
+app.get('/api/message', (_req, res) => {
+  res.json({ message: GROOPY_MSG || null });
+});
+
+// ── Serve React SPA ───────────────────────────────────────────────────────────
+
+const DIST = path.join(__dirname, '..', 'dist');
+
+if (isProd) {
+  app.use(express.static(DIST));
+  // All unmatched GET requests return index.html (client-side routing)
+  app.get('*', (_req, res) => res.sendFile(path.join(DIST, 'index.html')));
+}
+
+// ── Error handler ─────────────────────────────────────────────────────────────
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, _req, res, _next) => {
+  console.error(err);
+
+  // Flickr SDK throws errors with a `code` property or an HTTP status on
+  // the response body. A 429 from Flickr means we've been rate-limited.
+  const status = err.status ?? err.response?.status ?? 500;
+  const flickrCode = err.body?.code ?? err.response?.body?.code;
+
+  if (status === 429 || flickrCode === 429) {
+    return res.status(503).json({
+      stat: 'fail',
+      code: 'rate_limited',
+      message: 'Flickr rate limit reached',
+    });
+  }
+
+  res.status(500).json({ stat: 'fail', message: 'Internal server error' });
+});
+
+// ── Start (production) ────────────────────────────────────────────────────────
+// In development, server/dev.js attaches Vite middleware before listening.
+// In production, we listen here directly.
+
+if (isProd) {
+  app.listen(PORT, () => {
+    console.log(`Groopy server running on port ${PORT} [production]`);
+  });
+}
+
+export { app, PORT };
+export default app;

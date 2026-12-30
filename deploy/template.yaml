@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Groopy (new) — React SPA on S3 + CloudFront, Express API on Lambda
+  (via the AWS Lambda Web Adapter), served together on one domain.
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: new.flickrgroopy.net
+    Description: Public hostname for the app. Also used for the OAuth callback URL.
+  CertificateArn:
+    Type: String
+    Description: >
+      ACM certificate ARN covering DomainName. MUST be in us-east-1
+      (CloudFront requirement) — create it with deploy/request-cert.sh.
+  FlickrApiKey:
+    Type: String
+    NoEcho: true
+  FlickrApiSecret:
+    Type: String
+    NoEcho: true
+  SessionSecret:
+    Type: String
+    NoEcho: true
+    Description: Active secret used to sign the session cookie.
+  PreviousSessionSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: >
+      Optional. Set to the old SessionSecret when rotating, so existing
+      sessions stay valid. Clear it on the next deploy.
+  FlickrPermissions:
+    Type: String
+    Default: write
+    AllowedValues: [read, write, delete]
+  GroopyMsg:
+    Type: String
+    Default: ''
+    Description: Optional site banner message.
+
+Conditions:
+  HasPreviousSecret: !Not [!Equals [!Ref PreviousSessionSecret, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 30
+
+Resources:
+
+  # ── API: Express on Lambda ────────────────────────────────────────────────
+  # The Lambda Web Adapter layer lets the unmodified Express server (which
+  # calls app.listen) run on Lambda. run.sh simply starts it.
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: ../.lambda/
+      Handler: run.sh
+      Layers:
+        - !Sub 'arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:27'
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_PORT: '8080'
+          AWS_LWA_READINESS_CHECK_PATH: /api/message
+          PORT: '8080'
+          NODE_ENV: production
+          APP_ORIGIN: !Sub 'https://${DomainName}'
+          FLICKR_API_KEY: !Ref FlickrApiKey
+          FLICKR_API_SECRET: !Ref FlickrApiSecret
+          SESSION_SECRETS: !If
+            - HasPreviousSecret
+            - !Join [',', [!Ref SessionSecret, !Ref PreviousSessionSecret]]
+            - !Ref SessionSecret
+          FLICKR_PERMISSIONS: !Ref FlickrPermissions
+          GROOPY_MSG: !Ref GroopyMsg
+      FunctionUrlConfig:
+        AuthType: NONE
+
+  # Since Oct 2025 a public Function URL needs BOTH of these permissions.
+  # SAM creates the InvokeFunctionUrl one; this adds InvokeFunction.
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: 30
+
+  # ── Static site: private S3 bucket behind CloudFront (OAC) ────────────────
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # The SPA has no server-side routes: any path without a file extension
+  # is served index.html. (Paths under /api and /auth never reach this.)
+  SpaRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-spa-rewrite'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Serve index.html for extension-less paths
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          if (request.uri.indexOf('.') === -1) {
+            request.uri = '/index.html';
+          }
+          return request;
+        }
+
+  # ── CloudFront: one domain, two origins ───────────────────────────────────
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName}'
+        Aliases: [!Ref DomainName]
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: api
+            DomainName: !Select [2, !Split ['/', !GetAtt ApiFunctionUrl.FunctionUrl]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 30
+            OriginCustomHeaders:
+              # Express needs to know the original request was HTTPS so it
+              # will set `secure` cookies (see `trust proxy` in server/index.js).
+              - HeaderName: X-Forwarded-Proto
+                HeaderValue: https
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          Compress: true
+          # Managed policy: CachingOptimized
+          CachePolicyId: 658327ea-f89d-4fec-ae4d-ddca25caa5be
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SpaRewriteFunction.FunctionARN
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            Compress: false
+            # Managed: CachingDisabled
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            # Managed: AllViewerExceptHostHeader (forwards cookies + query strings)
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          - PathPattern: /auth/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            Compress: false
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+
+Outputs:
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Value: !Ref Distribution
+  DistributionDomainName:
+    Description: Point a DNS CNAME for DomainName at this value.
+    Value: !GetAtt Distribution.DomainName
+  AppUrl:
+    Value: !Sub 'https://${DomainName}'
