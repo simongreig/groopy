@@ -492,7 +492,9 @@ async function loadOps() {
   const days = [];
   for (let i = 29; i >= 0; i--) {
     const d = new Date(Date.now() - i * 24 * 3600 * 1000).toISOString().slice(0, 10);
-    days.push({ day: d, total: total[d] ?? 0 });
+    const perSource = {};
+    SOURCES.forEach((s, j) => { perSource[s] = bySource[j][d] ?? 0; });
+    days.push({ day: d, total: total[d] ?? 0, perSource });
   }
   const data = {
     days,
@@ -505,6 +507,46 @@ async function loadOps() {
   return data;
 }
 
+// Stacked bar chart of daily 429s by source. Plain inline SVG, no JS.
+const SOURCE_COLOURS = {
+  photos: '#c0392b', contexts: '#e67e22', move: '#2980b9', join: '#8e44ad', other: '#7f8c8d',
+};
+
+function renderChart(days) {
+  const W = 600, H = 180, PAD_L = 36, PAD_B = 22, PAD_T = 8;
+  const plotW = W - PAD_L, plotH = H - PAD_B - PAD_T;
+  const max = Math.max(1, ...days.map((d) => d.total));
+  const slot = plotW / days.length;
+  const barW = Math.max(2, slot * 0.7);
+
+  const bars = days.map((d, i) => {
+    const x = PAD_L + i * slot + (slot - barW) / 2;
+    let yBase = PAD_T + plotH;
+    const segs = SOURCES.map((s) => {
+      const v = d.perSource[s] ?? 0;
+      if (!v) return '';
+      const h = (v / max) * plotH;
+      yBase -= h;
+      return `<rect x="${x.toFixed(1)}" y="${yBase.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${SOURCE_COLOURS[s]}"><title>${esc(d.day)} ${esc(s)}: ${v}</title></rect>`;
+    }).join('');
+    return segs || `<rect x="${x.toFixed(1)}" y="${(PAD_T + plotH - 1).toFixed(1)}" width="${barW.toFixed(1)}" height="1" fill="#333"><title>${esc(d.day)}: 0</title></rect>`;
+  }).join('');
+
+  const labelIdx = [0, 14, 29];
+  const dateLabels = labelIdx.map((i) => {
+    const x = PAD_L + i * slot + slot / 2;
+    const anchor = i === 0 ? 'start' : i === days.length - 1 ? 'end' : 'middle';
+    return `<text x="${x.toFixed(1)}" y="${H - 6}" fill="#888" font-size="11" text-anchor="${anchor}">${esc(days[i].day.slice(5))}</text>`;
+  }).join('');
+
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Daily Flickr 429 errors by source">
+<line x1="${PAD_L}" y1="${PAD_T + plotH}" x2="${W}" y2="${PAD_T + plotH}" stroke="#444"/>
+<text x="${PAD_L - 6}" y="${PAD_T + 10}" fill="#888" font-size="11" text-anchor="end">${max}</text>
+<text x="${PAD_L - 6}" y="${PAD_T + plotH}" fill="#888" font-size="11" text-anchor="end">0</text>
+${bars}${dateLabels}
+</svg>`;
+}
+
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 app.get('/ops', async (_req, res) => {
@@ -512,9 +554,11 @@ app.get('/ops', async (_req, res) => {
   try {
     const { days, sources } = await loadOps();
     const total = days.reduce((a, d) => a + d.total, 0);
-    const max = Math.max(1, ...days.map((d) => d.total));
     const rows = [...days].reverse().map((d) =>
-      `<tr><td>${esc(d.day)}</td><td class="n">${d.total}</td><td><div class="bar" style="width:${Math.round((d.total / max) * 100)}%"></div></td></tr>`
+      `<tr><td>${esc(d.day)}</td><td class="n">${d.total}</td></tr>`
+    ).join('');
+    const legend = SOURCES.map((s) =>
+      `<span class="key"><i style="background:${SOURCE_COLOURS[s]}"></i>${esc(s)}</span>`
     ).join('');
     const srcRows = sources.map((s) => `<tr><td>${esc(s.source)}</td><td class="n">${s.count}</td></tr>`).join('');
     res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -523,11 +567,16 @@ app.get('/ops', async (_req, res) => {
 body{font:14px system-ui,sans-serif;background:#111;color:#ddd;margin:2rem auto;max-width:640px;padding:0 1rem}
 h1{font-size:1.2rem}h2{font-size:1rem;margin-top:2rem}table{border-collapse:collapse;width:100%}
 td{padding:3px 8px;border-bottom:1px solid #222}.n{text-align:right;width:4rem;font-variant-numeric:tabular-nums}
-.bar{background:#c0392b;height:10px;min-width:0}.big{font-size:2.2rem;font-weight:600}.dim{color:#888}
+.big{font-size:2.2rem;font-weight:600}.dim{color:#888}
+.legend{font-size:12px;color:#aaa;margin:4px 0 8px}.key{margin-right:12px}
+.key i{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:middle}
 </style></head><body>
 <h1>Flickr 429 rate-limit errors</h1>
 <div class="big">${total}</div><div class="dim">in the last 30 days (UTC days, updated every minute)</div>
-<h2>By source</h2><table>${srcRows}</table>
+<h2>Daily, by source</h2>
+<div class="legend">${legend}</div>
+${renderChart(days)}
+<h2>By source (30 days)</h2><table>${srcRows}</table>
 <h2>By day</h2><table>${rows}</table>
 <p class="dim">Counting started when this was first deployed; earlier days show 0.</p>
 </body></html>`);
