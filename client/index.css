@@ -46,7 +46,7 @@ body {
 /* Grid — auto-fit so empty tracks collapse; tiles always fill the row */
 .photo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 12vw, 300px), 1fr));
   gap: 2px;
   width: 100%;
   background-color: #1a1a1a; /* gap colour + empty trailing cells */
@@ -54,8 +54,8 @@ body {
 
 .photo-tile {
   position: relative;
-  /* fixed 150px height matches the original exactly */
-  height: 150px;
+  /* square tile; grows with the screen via the grid column width */
+  aspect-ratio: 1 / 1;
   overflow: hidden;
   /* photo CDN URL is set as background-image via inline style,
      matching the original div.bgimg approach */

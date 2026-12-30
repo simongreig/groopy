@@ -57,7 +57,7 @@ export function HelpDialog({ onClose }) {
 }
 
 export function ConfigDialog({ perPage, onPerPageChange, onClose }) {
-  const options = ['25', '50', '75', '100', '150', '200', '300', '400', '500'];
+  const options = ['25', '50', '75', '100'];
 
   return (
     <Dialog title="Advanced Settings" onClose={onClose} width="w-[420px]">

@@ -73,7 +73,7 @@ export default function App() {
   // Filters
   const [sort,    setSort]    = useState(readPref('groopy.sort', 'date-posted-desc'));
   const [groupId, setGroupId] = useState(readPref('groopy.group', 'all'));
-  const [perPage, setPerPage] = useState(readPref('groopy.perPage', '200'));
+  const [perPage, setPerPage] = useState(() => String(Math.min(Number(readPref('groopy.perPage', '100')) || 100, 100)));
   const [search,  setSearch]  = useState(getInitialSearch);
   const [page,    setPage]    = useState(1);
   const [retryKey, setRetryKey] = useState(0);

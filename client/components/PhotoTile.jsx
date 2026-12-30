@@ -48,14 +48,17 @@ function useFade(active, duration = 1000) {
  *    in flight and fades out when it completes.
  */
 export default function PhotoTile({ photo, context, groupId, isPending, moveError, onMove }) {
+  // 320px image (centre-cropped by CSS); falls back to the 150px square
+  const imgUrl = photo.url_n || photo.url_q;
+
   // ── Preload CDN image in the background ───────────────────────────────────
   // Start fetching the image immediately so it is in the browser cache by the
   // time context arrives and we set backgroundImage on the tile.
   useEffect(() => {
     const img = new Image();
-    img.src = photo.url_q;
+    img.src = imgUrl;
     return () => { img.onload = null; img.onerror = null; };
-  }, [photo.url_q]);
+  }, [imgUrl]);
 
   // ── Context gate — tile is "ready" once context has arrived ───────────────
   const contextArrived = context !== null;
@@ -129,7 +132,7 @@ export default function PhotoTile({ photo, context, groupId, isPending, moveErro
   return (
     <div
       className={`photo-tile${contextArrived ? ' photo-tile--loaded' : ''}`}
-      style={contextArrived ? { backgroundImage: `url(${photo.url_q})` } : undefined}
+      style={contextArrived ? { backgroundImage: `url(${imgUrl})` } : undefined}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
