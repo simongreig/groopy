@@ -219,6 +219,76 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
 
 const CONTEXT_CONCURRENCY = 5;
 
+// ── Contexts cache ────────────────────────────────────────────────────────────
+// Short-lived, in-memory, per server instance (best effort: a cold Lambda
+// starts empty). Keeps page turns, filter changes and reloads from re-fetching
+// contexts for the same photos. Only successful lookups are cached, so a 429 or
+// error is retried next time. Concurrent requests for the same photo share one
+// Flickr call. Entries are dropped when the photo is moved.
+const CONTEXT_CACHE_TTL_MS = 5 * 60 * 1000;
+const CONTEXT_CACHE_MAX = 5000;
+const contextCache = new Map();    // photo_id -> { value, expires }
+const contextInflight = new Map(); // photo_id -> Promise<value | null>
+
+function cacheGet(id) {
+  const hit = contextCache.get(id);
+  if (!hit) return null;
+  if (hit.expires < Date.now()) {
+    contextCache.delete(id);
+    return null;
+  }
+  return hit.value;
+}
+
+function cacheSet(id, value) {
+  contextCache.delete(id);
+  contextCache.set(id, { value, expires: Date.now() + CONTEXT_CACHE_TTL_MS });
+  if (contextCache.size > CONTEXT_CACHE_MAX) {
+    contextCache.delete(contextCache.keys().next().value); // oldest first
+  }
+}
+
+function invalidateContext(id) {
+  contextCache.delete(String(id));
+  contextInflight.delete(String(id));
+}
+
+// Returns { pool, set } or null when the Flickr call failed.
+function fetchContext(client, id) {
+  const cached = cacheGet(id);
+  if (cached) return Promise.resolve(cached);
+
+  const running = contextInflight.get(id);
+  if (running) return running;
+
+  const promise = client.photos
+    .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
+    .then((r) => {
+      const value = { pool: r.body?.pool || [], set: r.body?.set || [] };
+      // Skip caching if the photo was invalidated (moved) while this was in flight
+      if (contextInflight.get(id) === promise) cacheSet(id, value);
+      return value;
+    })
+    .catch((err) => {
+      // Swallowed so one bad photo doesn't fail the batch, but logged so
+      // rate-limit hits are visible in the server logs.
+      const status = err.status ?? err.response?.status;
+      const flickrCode = err.body?.code ?? err.response?.body?.code;
+      if (status === 429 || flickrCode === 429) {
+        console.warn(`[contexts] Flickr 429 for photo ${id}`);
+      } else {
+        console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
+      }
+      return null;
+    })
+    .finally(() => {
+      if (contextInflight.get(id) === promise) contextInflight.delete(id);
+    });
+
+  contextInflight.set(id, promise);
+  return promise;
+}
+
 // Map items through fn with at most `limit` calls in flight; preserves order.
 async function mapWithConcurrency(items, limit, fn) {
   const results = new Array(items.length);
@@ -245,27 +315,13 @@ app.get('/api/contexts', requireAuth, async (req, res, next) => {
     // so one page of photos doesn't burst straight into the shared API key limit.
     const client = flickrClient(req);
     const results = await mapWithConcurrency(ids, CONTEXT_CONCURRENCY, (id) =>
-      client.photos
-        .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
-        .then((r) => ({ id, ...r.body }))
-        .catch((err) => {
-          // Swallowed so one bad photo doesn't fail the batch, but logged so
-          // rate-limit hits are visible in the server logs.
-          const status = err.status ?? err.response?.status;
-          const flickrCode = err.body?.code ?? err.response?.body?.code;
-          if (status === 429 || flickrCode === 429) {
-            console.warn(`[contexts] Flickr 429 for photo ${id}`);
-          } else {
-            console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
-          }
-          return { id, pool: [], set: [] };
-        })
+      fetchContext(client, id)
     );
 
     const byId = {};
-    for (const r of results) {
-      byId[r.id] = { pool: r.pool || [], set: r.set || [] };
-    }
+    ids.forEach((id, i) => {
+      byId[id] = results[i] ?? { pool: [], set: [] };
+    });
 
     res.json(byId);
   } catch (err) {
@@ -288,6 +344,9 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     }
 
     const client = flickrClient(req);
+
+    // Cached context for this photo is about to be wrong
+    invalidateContext(photo_id);
 
     // Add to the new group
     const addResp = await client.groups.pools.add({
@@ -314,8 +373,10 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
       }
     }
 
+    invalidateContext(photo_id);
     res.json({ stat: 'ok', photo_id });
   } catch (err) {
+    invalidateContext(req.body?.photo_id);
     // flickr-sdk throws for stat:fail responses (e.g. "Photo already in pool").
     // Extract the Flickr error code and return it as a clean JSON response
     // so the client can show a tailored message instead of a generic 500.
