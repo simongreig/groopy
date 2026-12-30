@@ -13,6 +13,7 @@
     "start": "NODE_ENV=production node server/index.js"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch": "^3.1199.0",
     "compression": "^1.7.4",
     "cookie-parser": "^1.4.6",
     "cookie-session": "^2.1.1",

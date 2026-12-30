@@ -9,6 +9,7 @@
  */
 
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cookieSession from 'cookie-session';
@@ -19,6 +20,7 @@ import helmet from 'helmet';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import Flickr from 'flickr-sdk';
+import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,6 +34,7 @@ const {
   FLICKR_PERMISSIONS = 'write',
   POST_AUTH_REDIRECT = '/',
   GROOPY_MSG = '',
+  ADMIN_TOKEN = '',
   PORT = 3000,
   NODE_ENV = 'development',
 } = process.env;
@@ -168,6 +171,37 @@ function flickrClient(req) {
   );
 }
 
+// ── Rate-limit tracking ───────────────────────────────────────────────────────
+// Each Flickr 429 is written as a CloudWatch Embedded Metric Format log line,
+// which CloudWatch turns into a custom metric (Groopy/Flickr429) with no extra
+// API calls or permissions. The /ops page reads it back.
+
+function isRateLimit(err) {
+  const status = err?.status ?? err?.response?.status;
+  const code = err?.body?.code ?? err?.response?.body?.code ?? err?.code;
+  return status === 429 || Number(code) === 429;
+}
+
+function record429(source) {
+  console.log(
+    JSON.stringify({
+      _aws: {
+        Timestamp: Date.now(),
+        CloudWatchMetrics: [
+          {
+            Namespace: 'Groopy',
+            // One set per source, plus an empty set for the overall total
+            Dimensions: [['Source'], []],
+            Metrics: [{ Name: 'Flickr429', Unit: 'Count' }],
+          },
+        ],
+      },
+      Source: source,
+      Flickr429: 1,
+    })
+  );
+}
+
 // ── API: current user ─────────────────────────────────────────────────────────
 
 app.get('/api/me', requireAuth, (req, res) => {
@@ -197,6 +231,7 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
     const resp = await flickrClient(req).photos.search(params);
     // Flickr sometimes returns rate-limit as a 200 with stat:fail + code:429
     if (resp.body?.stat === 'fail' && resp.body?.code === 429) {
+      record429('photos');
       return res.status(503).json({
         stat: 'fail',
         code: 'rate_limited',
@@ -272,9 +307,8 @@ function fetchContext(client, id) {
     .catch((err) => {
       // Swallowed so one bad photo doesn't fail the batch, but logged so
       // rate-limit hits are visible in the server logs.
-      const status = err.status ?? err.response?.status;
-      const flickrCode = err.body?.code ?? err.response?.body?.code;
-      if (status === 429 || flickrCode === 429) {
+      if (isRateLimit(err)) {
+        record429('contexts');
         console.warn(`[contexts] Flickr 429 for photo ${id}`);
       } else {
         console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
@@ -383,9 +417,10 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     const flickrCode = err.code ?? err.response?.body?.code;
     const flickrMsg  = err.message ?? err.response?.body?.message;
     if (flickrCode !== undefined && flickrCode !== null) {
+      if (isRateLimit(err)) record429('move');
       return res.json({ stat: 'fail', code: flickrCode, message: flickrMsg, photo_id: req.body.photo_id });
     }
-    next(err);
+    next(err); // a 429 without a code is counted by the error handler
   }
 });
 
@@ -419,6 +454,100 @@ app.get('/api/message', (_req, res) => {
   res.json({ message: GROOPY_MSG || null });
 });
 
+// ── Admin: 429 counts ─────────────────────────────────────────────────────────
+//
+// GET /ops/<ADMIN_TOKEN>
+//
+// A secret, unlinked URL. Anything other than the exact token (or no token
+// configured) gets a plain 404, so the page's existence isn't revealed.
+// Server-rendered HTML, no client JS.
+
+const cloudwatch = new CloudWatchClient({});
+const SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
+let opsCache = null; // { at, data }
+
+function tokenMatches(given) {
+  if (!ADMIN_TOKEN || ADMIN_TOKEN.length < 20 || typeof given !== 'string') return false;
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(ADMIN_TOKEN).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function dailyCounts(dimensions) {
+  const end = new Date();
+  const start = new Date(end.getTime() - 30 * 24 * 3600 * 1000);
+  start.setUTCHours(0, 0, 0, 0);
+  const r = await cloudwatch.send(
+    new GetMetricStatisticsCommand({
+      Namespace: 'Groopy',
+      MetricName: 'Flickr429',
+      Dimensions: dimensions,
+      StartTime: start,
+      EndTime: end,
+      Period: 86400,
+      Statistics: ['Sum'],
+    })
+  );
+  const byDay = {};
+  for (const p of r.Datapoints ?? []) byDay[p.Timestamp.toISOString().slice(0, 10)] = p.Sum;
+  return byDay;
+}
+
+async function loadOps() {
+  if (opsCache && Date.now() - opsCache.at < 60_000) return opsCache.data;
+  const [total, ...bySource] = await Promise.all([
+    dailyCounts([]),
+    ...SOURCES.map((s) => dailyCounts([{ Name: 'Source', Value: s }])),
+  ]);
+  const days = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    days.push({ day: d, total: total[d] ?? 0 });
+  }
+  const data = {
+    days,
+    sources: SOURCES.map((s, i) => ({
+      source: s,
+      count: Object.values(bySource[i]).reduce((a, b) => a + b, 0),
+    })),
+  };
+  opsCache = { at: Date.now(), data };
+  return data;
+}
+
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+app.get('/ops/:token', async (req, res) => {
+  if (!tokenMatches(req.params.token)) return res.status(404).type('text/plain').send('Not found');
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+  try {
+    const { days, sources } = await loadOps();
+    const total = days.reduce((a, d) => a + d.total, 0);
+    const max = Math.max(1, ...days.map((d) => d.total));
+    const rows = [...days].reverse().map((d) =>
+      `<tr><td>${esc(d.day)}</td><td class="n">${d.total}</td><td><div class="bar" style="width:${Math.round((d.total / max) * 100)}%"></div></td></tr>`
+    ).join('');
+    const srcRows = sources.map((s) => `<tr><td>${esc(s.source)}</td><td class="n">${s.count}</td></tr>`).join('');
+    res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Groopy ops</title><style>
+body{font:14px system-ui,sans-serif;background:#111;color:#ddd;margin:2rem auto;max-width:640px;padding:0 1rem}
+h1{font-size:1.2rem}h2{font-size:1rem;margin-top:2rem}table{border-collapse:collapse;width:100%}
+td{padding:3px 8px;border-bottom:1px solid #222}.n{text-align:right;width:4rem;font-variant-numeric:tabular-nums}
+.bar{background:#c0392b;height:10px;min-width:0}.big{font-size:2.2rem;font-weight:600}.dim{color:#888}
+</style></head><body>
+<h1>Flickr 429 rate-limit errors</h1>
+<div class="big">${total}</div><div class="dim">in the last 30 days (UTC days, updated every minute)</div>
+<h2>By source</h2><table>${srcRows}</table>
+<h2>By day</h2><table>${rows}</table>
+<p class="dim">Counting started when this was first deployed; earlier days show 0.</p>
+</body></html>`);
+  } catch (err) {
+    console.error('[ops] failed to read metrics:', err);
+    res.status(502).type('text/plain').send('Could not read metrics');
+  }
+});
+
 // ── Serve React SPA ───────────────────────────────────────────────────────────
 
 const DIST = path.join(__dirname, '..', 'dist');
@@ -432,15 +561,14 @@ if (isProd) {
 // ── Error handler ─────────────────────────────────────────────────────────────
 
 // eslint-disable-next-line no-unused-vars
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
   console.error(err);
 
   // Flickr SDK throws errors with a `code` property or an HTTP status on
   // the response body. A 429 from Flickr means we've been rate-limited.
-  const status = err.status ?? err.response?.status ?? 500;
-  const flickrCode = err.body?.code ?? err.response?.body?.code;
-
-  if (status === 429 || flickrCode === 429) {
+  if (isRateLimit(err)) {
+    record429(req.path.startsWith('/api/photos') ? 'photos'
+            : req.path.startsWith('/api/group') ? 'join' : 'other');
     return res.status(503).json({
       stat: 'fail',
       code: 'rate_limited',
