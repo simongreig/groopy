@@ -20,7 +20,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import Flickr from 'flickr-sdk';
 import {
-  isRateLimit, statsMiddleware, countCall, countCache, count429, countError, setUser,
+  isRateLimit, routeOf, statsMiddleware, countCall, countCache, count429, countError, setUser, setUsageKey,
 } from './metrics.js';
 import { opsPage } from './ops.js';
 
@@ -50,6 +50,7 @@ const CALLBACK_URL = `${APP_ORIGIN}/auth/flickr/callback`;
 
 // Session secrets support rotation: first = active, rest = legacy
 const sessionSecrets = SESSION_SECRETS.split(',').map((s) => s.trim());
+setUsageKey(sessionSecrets[0]);
 
 // ── Passport ─────────────────────────────────────────────────────────────────
 
@@ -145,7 +146,7 @@ app.get(
   '/auth/flickr/callback',
   passport.authenticate('flickr', { failureRedirect: '/?error=auth_failed' }),
   (req, res) => {
-    console.log(`Logged in: ${req.user.username} (${req.user.nsid})`);
+    console.log('Sign-in');
     res.redirect(POST_AUTH_REDIRECT);
   }
 );
@@ -294,7 +295,7 @@ function fetchContext(client, id) {
         console.warn(`[contexts] Flickr 429 for photo ${id}`);
       } else {
         countError();
-        console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
+        console.warn(`[contexts] failed for photo ${id}: ${String(err?.message ?? 'unknown').slice(0, 200)}`);
       }
       return null;
     })
@@ -459,7 +460,9 @@ if (isProd) {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, _next) => {
-  console.error(err);
+  // Log a summary only. The raw error object from flickr-sdk carries the user's
+  // OAuth token (in request URLs and headers), and logs are kept for 30 days.
+  console.error(`[error] ${req.method} ${routeOf(req.path)} ${err?.status ?? err?.response?.status ?? err?.code ?? 'no-code'}: ${String(err?.message ?? 'unknown').slice(0, 200)}`);
 
   // Flickr SDK throws errors with a `code` property or an HTTP status on
   // the response body. A 429 from Flickr means we've been rate-limited.

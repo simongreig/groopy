@@ -21,7 +21,7 @@
  */
 
 import { AsyncLocalStorage } from 'async_hooks';
-import { createHash } from 'crypto';
+import { createHmac } from 'crypto';
 
 const als = new AsyncLocalStorage();
 
@@ -47,10 +47,18 @@ export const countCache = (hit) => bump(hit ? 'hit' : 'miss');
 export const count429 = () => bump('r429');
 export const countError = () => bump('err');
 
-// One photos load = one page view; the user id is hashed so logs hold no raw NSIDs
+// Keyed hash of the Flickr NSID. Without the key the logged ids can't be matched
+// back to Flickr accounts, but the same user always maps to the same id, so
+// distinct counts still work. The key comes from the session secret (already
+// secret, never logged); rotating SESSION_SECRETS starts the counts afresh.
+let usageKey = null;
+export function setUsageKey(secret) { usageKey = secret; }
+
+// One photos load = one page view
 export function setUser(nsid) {
   const s = als.getStore();
-  if (s) s.user = createHash('sha256').update(String(nsid)).digest('hex').slice(0, 16);
+  if (!s || !usageKey) return;
+  s.user = createHmac('sha256', usageKey).update(`usage:${nsid}`).digest('hex').slice(0, 16);
 }
 
 export function logLine(route, status, ms, s) {

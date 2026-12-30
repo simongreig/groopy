@@ -53,7 +53,7 @@ const REQ = `filter @message like /"event":"req"/ | ${PARSE}`;
 async function query(queryString, startMs) {
   // Lambda sets AWS_LAMBDA_LOG_GROUP_NAME; OPS_LOG_GROUP lets a laptop read the real group
   const group = process.env.AWS_LAMBDA_LOG_GROUP_NAME || process.env.OPS_LOG_GROUP;
-  if (!group) throw new Error('No log group configured');
+  if (!group) throw new NoLogGroup();
   const { queryId } = await logs.send(new StartQueryCommand({
     logGroupName: group,
     startTime: Math.floor(startMs / 1000),
@@ -114,10 +114,15 @@ async function readActiveUsers() {
   return { byDay, total: Number(overall[0]?.users ?? 0) };
 }
 
+class NoLogGroup extends Error {}
+
 // Each part loads on its own, so one failing read doesn't blank the page
 const settle = async (fn) => {
   try { return { ok: true, value: await fn() }; }
-  catch (err) { console.error('[ops]', err); return { ok: false, error: err.message ?? err.name ?? 'Error' }; }
+  catch (err) {
+    if (!(err instanceof NoLogGroup)) console.error('[ops]', err.name ?? 'Error');
+    return { ok: false, error: err.message ?? err.name ?? 'Error', noLogGroup: err instanceof NoLogGroup };
+  }
 };
 
 const SOURCES = ROUTES;
@@ -242,7 +247,7 @@ const stat = (value, caption) => `<div class="stat"><div class="big">${esc(value
 const table = (rows, head) => `<table>${head ? `<tr>${head.map((h, i) => `<th${i ? ' class="n"' : ''}>${esc(h)}</th>`).join('')}</tr>` : ''}${rows.map((r) =>
   `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
 
-const unavailable = (r) => `<p class="dim">Could not read this data (${esc(r.error)}).</p>`;
+const unavailable = (r) => r.noLogGroup ? '' : `<p class="dim">Could not read this data (${esc(r.error)}).</p>`;
 
 const sumOf = (values) => Object.values(values).reduce((a, b) => a + b, 0);
 
@@ -360,13 +365,17 @@ export function renderPage(d, now = Date.now()) {
       ['health', 'Health', 'Failures that are not rate limits', healthSection(d.errors, days)],
       ['usage', 'Usage', 'Who is using it', usageSection(d.users, days)],
     ];
+    const noGroup = [d.limit429, d.callsHourly, d.callsByRoute, d.cacheStats, d.latency, d.errors, d.users].every((r) => r.noLogGroup);
+    const note = noGroup
+      ? `<section><h2>Stats are not connected</h2><p class="sub">This page reads the Lambda log group. Set <code>OPS_LOG_GROUP=/aws/lambda/groopy-v3-api</code> and <code>AWS_REGION</code> in <code>.env</code> to read the live stats when running locally.</p></section>`
+      : '';
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Groopy ops</title><style>${CSS}</style></head><body>
 <h1>Groopy ops</h1>
 <div class="dim">Updated every minute. Days and hours are UTC. Counting began when each metric was first deployed, so earlier periods show 0.</div>
-<nav>${sections.map(([id, title]) => `<a href="#${id}">${esc(title)}</a>`).join('')}</nav>
-${sections.map(([id, title, sub, body]) => `<section id="${id}"><h2>${esc(title)}</h2><p class="sub">${esc(sub)}</p>${body}</section>`).join('\n')}
+${noGroup ? '' : `<nav>${sections.map(([id, title]) => `<a href="#${id}">${esc(title)}</a>`).join('')}</nav>`}
+${note}${noGroup ? '' : sections.map(([id, title, sub, body]) => `<section id="${id}"><h2>${esc(title)}</h2><p class="sub">${esc(sub)}</p>${body}</section>`).join('\n')}
 </body></html>`;
 }
 
