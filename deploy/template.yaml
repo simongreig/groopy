@@ -65,13 +65,10 @@ Resources:
       Layers:
         - !Sub 'arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:27'
       Policies:
-        # The /ops page reads back the Groopy metrics and counts distinct users
-        # from this function's own log group (all read-only)
+        # The /ops page reads its stats from this function's own log group with
+        # Logs Insights (read-only)
         - Version: '2012-10-17'
           Statement:
-            - Effect: Allow
-              Action: cloudwatch:GetMetricStatistics
-              Resource: '*'
             - Effect: Allow
               Action: logs:StartQuery
               Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-api:*'

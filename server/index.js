@@ -20,8 +20,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import Flickr from 'flickr-sdk';
 import {
-  isRateLimit, routeOf, record429, recordCall, recordCache, recordError,
-  recordActiveUser, latencyMiddleware,
+  isRateLimit, statsMiddleware, countCall, countCache, count429, countError, setUser,
 } from './metrics.js';
 import { opsPage } from './ops.js';
 
@@ -136,7 +135,7 @@ app.use((req, _res, next) => {
 
 app.use(passport.initialize());
 app.use(passport.session());
-app.use(latencyMiddleware);
+app.use(statsMiddleware);
 
 // ── Auth routes ───────────────────────────────────────────────────────────────
 
@@ -200,12 +199,12 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
     if (req.query.group_id) params.group_id = req.query.group_id;
     if (req.query.text)     params.text = req.query.text;
 
-    recordActiveUser(req.user.nsid); // one /api/photos call = one page view
-    recordCall('photos');
+    setUser(req.user.nsid); // one /api/photos call = one page view
+    countCall();
     const resp = await flickrClient(req).photos.search(params);
     // Flickr sometimes returns rate-limit as a 200 with stat:fail + code:429
     if (resp.body?.stat === 'fail' && resp.body?.code === 429) {
-      record429('photos');
+      count429();
       return res.status(503).json({
         stat: 'fail',
         code: 'rate_limited',
@@ -266,18 +265,18 @@ function invalidateContext(id) {
 function fetchContext(client, id) {
   const cached = cacheGet(id);
   if (cached) {
-    recordCache(true);
+    countCache(true);
     return Promise.resolve(cached);
   }
 
   const running = contextInflight.get(id);
   if (running) {
-    recordCache(true); // shares another request's Flickr call
+    countCache(true); // shares another request's Flickr call
     return running;
   }
 
-  recordCache(false);
-  recordCall('contexts');
+  countCache(false);
+  countCall();
 
   const promise = client.photos
     .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
@@ -291,10 +290,10 @@ function fetchContext(client, id) {
       // Swallowed so one bad photo doesn't fail the batch, but logged so
       // rate-limit hits are visible in the server logs.
       if (isRateLimit(err)) {
-        record429('contexts');
+        count429();
         console.warn(`[contexts] Flickr 429 for photo ${id}`);
       } else {
-        recordError('contexts');
+        countError();
         console.warn(`[contexts] failed for photo ${id}:`, err.message ?? err);
       }
       return null;
@@ -367,7 +366,7 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     invalidateContext(photo_id);
 
     // Add to the new group
-    recordCall('move');
+    countCall();
     const addResp = await client.groups.pools.add({
       api_key: FLICKR_API_KEY,
       photo_id,
@@ -382,7 +381,7 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     // Remove from the old group (if one was supplied)
     if (from_pool && from_pool !== 'undefined') {
       try {
-        recordCall('move');
+        countCall();
         await client.groups.pools.remove({
           api_key: FLICKR_API_KEY,
           photo_id,
@@ -403,7 +402,7 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     const flickrCode = err.code ?? err.response?.body?.code;
     const flickrMsg  = err.message ?? err.response?.body?.message;
     if (flickrCode !== undefined && flickrCode !== null) {
-      if (isRateLimit(err)) record429('move');
+      if (isRateLimit(err)) count429();
       return res.json({ stat: 'fail', code: flickrCode, message: flickrMsg, photo_id: req.body.photo_id });
     }
     next(err); // a 429 without a code is counted by the error handler
@@ -423,7 +422,7 @@ app.post('/api/group/join', requireAuth, async (req, res, next) => {
       return res.status(400).json({ stat: 'fail', message: 'group_id is required' });
     }
 
-    recordCall('join');
+    countCall();
     const resp = await flickrClient(req).groups.join({
       api_key: FLICKR_API_KEY,
       group_id,
@@ -465,7 +464,7 @@ app.use((err, req, res, _next) => {
   // Flickr SDK throws errors with a `code` property or an HTTP status on
   // the response body. A 429 from Flickr means we've been rate-limited.
   if (isRateLimit(err)) {
-    record429(routeOf(req.path));
+    count429();
     return res.status(503).json({
       stat: 'fail',
       code: 'rate_limited',
@@ -473,7 +472,7 @@ app.use((err, req, res, _next) => {
     });
   }
 
-  recordError(routeOf(req.path));
+  countError();
   res.status(500).json({ stat: 'fail', message: 'Internal server error' });
 });
 

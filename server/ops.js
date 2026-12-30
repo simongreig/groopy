@@ -2,10 +2,10 @@
  * GROOPY — /ops dashboard
  *
  * Read-only, not linked from the site, server-rendered HTML with inline SVG
- * charts (no client JS). Numbers come from the CloudWatch custom metrics
- * written by server/metrics.js, plus one Logs Insights query for distinct
- * users. Sections, top to bottom:
- *   1. Rate limit   – 429s per day by source
+ * charts (no client JS). All numbers come from the per-request log lines
+ * written by server/metrics.js, read back with CloudWatch Logs Insights (no
+ * custom metrics, so no per-metric charges). Sections, top to bottom:
+ *   1. Rate limit   – 429s per day by route
  *   2. Call volume  – Flickr calls per hour against the 3,600/hr limit
  *   3. Efficiency   – calls per page view by route, contexts cache hit rate
  *   4. Performance  – p50 / p95 latency for photos and contexts
@@ -13,11 +13,9 @@
  *   6. Usage        – distinct active users per day
  */
 
-import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
 import {
   CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { NAMESPACE } from './metrics.js';
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -25,7 +23,6 @@ const FLICKR_LIMIT_PER_HOUR = 3600;
 const DAYS = 30;
 const HOURS = 48;
 
-const cloudwatch = new CloudWatchClient({});
 const logs = new CloudWatchLogsClient({});
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -46,60 +43,71 @@ function hourAxis(at = Date.now()) {
   return Array.from({ length: HOURS }, (_, i) => hourKey(start - (HOURS - 1 - i) * HOUR));
 }
 
-// ── CloudWatch reads ──────────────────────────────────────────────────────────
+// ── Logs Insights reads ───────────────────────────────────────────────────────
 
-// Returns { [bucketKey]: value } for one metric. `dims` is [] for the total.
-async function readMetric(metric, dims, { hourly = false, stat = 'Sum', percentiles } = {}) {
-  const step = hourly ? HOUR : DAY;
-  const span = hourly ? HOURS : DAYS;
-  const key = hourly ? hourKey : dayKey;
-  const end = new Date();
-  const start = new Date(Math.floor(end.getTime() / step) * step - (span - 1) * step);
-  const r = await cloudwatch.send(
-    new GetMetricStatisticsCommand({
-      Namespace: NAMESPACE,
-      MetricName: metric,
-      Dimensions: dims.map(([Name, Value]) => ({ Name, Value })),
-      StartTime: start,
-      EndTime: end,
-      Period: step / 1000,
-      ...(percentiles ? { ExtendedStatistics: percentiles } : { Statistics: [stat] }),
-    })
+// Parses the fixed-order line written by metrics.js (see logLine)
+const PARSE = 'parse @message /"route":"(?<route>[a-z]+)","status":(?<status>\\d+),"ms":(?<ms>\\d+),"calls":(?<calls>\\d+),"hit":(?<hit>\\d+),"miss":(?<miss>\\d+),"r429":(?<r429>\\d+),"err":(?<err>\\d+)(?:,"user":"(?<user>[0-9a-f]+)")?/';
+const REQ = `filter @message like /"event":"req"/ | ${PARSE}`;
+
+// Runs one Logs Insights query; returns rows as plain objects
+async function query(queryString, startMs) {
+  // Lambda sets AWS_LAMBDA_LOG_GROUP_NAME; OPS_LOG_GROUP lets a laptop read the real group
+  const group = process.env.AWS_LAMBDA_LOG_GROUP_NAME || process.env.OPS_LOG_GROUP;
+  if (!group) throw new Error('No log group configured');
+  const { queryId } = await logs.send(new StartQueryCommand({
+    logGroupName: group,
+    startTime: Math.floor(startMs / 1000),
+    endTime: Math.floor(Date.now() / 1000),
+    queryString,
+  }));
+  for (let i = 0; i < 40; i++) {
+    const r = await logs.send(new GetQueryResultsCommand({ queryId }));
+    if (r.status === 'Complete') {
+      return (r.results ?? []).map((row) => Object.fromEntries(row.map((f) => [f.field, f.value])));
+    }
+    if (['Failed', 'Cancelled', 'Timeout'].includes(r.status)) throw new Error(`Logs Insights ${r.status}`);
+    await new Promise((ok) => setTimeout(ok, 500));
+  }
+  throw new Error('Logs Insights timed out');
+}
+
+const ROUTES = ['photos', 'contexts', 'move', 'join'];
+
+// Per-day, per-route totals for the last 30 days
+async function readDaily() {
+  const rows = await query(
+    `${REQ} | stats count(*) as x_reqs, sum(calls) as x_calls, sum(hit) as x_hit, sum(miss) as x_miss,
+       sum(r429) as x_r429, sum(err) as x_err, pct(ms, 50) as x_p50, pct(ms, 95) as x_p95
+       by bin(1d) as day, route`,
+    Date.parse(dayAxis()[0])
   );
+  // out[field][route][day] = value
   const out = {};
-  for (const p of r.Datapoints ?? []) {
-    out[key(p.Timestamp.getTime())] = percentiles ? p.ExtendedStatistics : p[stat];
+  for (const row of rows) {
+    const day = String(row.day).slice(0, 10);
+    for (const f of ['reqs', 'calls', 'hit', 'miss', 'r429', 'err', 'p50', 'p95']) {
+      ((out[f] ??= {})[row.route] ??= {})[day] = Number(row[`x_${f}`]);
+    }
   }
   return out;
 }
 
-// Distinct users per day (and over the whole window) from the photos_load log lines
+// Flickr calls per hour for the last 48 hours
+async function readHourly() {
+  const rows = await query(
+    `${REQ} | stats sum(calls) as x_calls by bin(1h) as hour`,
+    Date.parse(hourAxis()[0] + ':00:00Z')
+  );
+  return Object.fromEntries(rows.map((r) => [String(r.hour).slice(0, 13).replace(' ', 'T'), Number(r.x_calls)]));
+}
+
+// Distinct users per day (and over the whole window)
 async function readActiveUsers() {
-  const group = process.env.AWS_LAMBDA_LOG_GROUP_NAME;
-  if (!group) return null; // not running on Lambda
-  const end = Math.floor(Date.now() / 1000);
-  const start = Math.floor(Date.parse(dayAxis()[0]) / 1000);
-
-  async function query(queryString) {
-    const { queryId } = await logs.send(
-      new StartQueryCommand({ logGroupName: group, startTime: start, endTime: end, queryString })
-    );
-    for (let i = 0; i < 20; i++) {
-      const r = await logs.send(new GetQueryResultsCommand({ queryId }));
-      if (r.status === 'Complete') {
-        return (r.results ?? []).map((row) => Object.fromEntries(row.map((f) => [f.field, f.value])));
-      }
-      if (['Failed', 'Cancelled', 'Timeout'].includes(r.status)) throw new Error(`Logs Insights ${r.status}`);
-      await new Promise((ok) => setTimeout(ok, 500));
-    }
-    throw new Error('Logs Insights timed out');
-  }
-
-  // Match the raw log text so this works whatever the runtime's log prefix is
-  const base = 'filter @message like /"event":"photos_load"/ | parse @message /"user":"(?<user>[0-9a-f]+)"/';
+  const start = Date.parse(dayAxis()[0]);
+  const base = `${REQ} | filter route = "photos" and ispresent(user)`;
   const [perDay, overall] = await Promise.all([
-    query(`${base} | stats count_distinct(user) as users by bin(1d) as day`),
-    query(`${base} | stats count_distinct(user) as users`),
+    query(`${base} | stats count_distinct(user) as users by bin(1d) as day`, start),
+    query(`${base} | stats count_distinct(user) as users`, start),
   ]);
   const byDay = {};
   for (const row of perDay) byDay[String(row.day).slice(0, 10)] = Number(row.users);
@@ -109,23 +117,41 @@ async function readActiveUsers() {
 // Each part loads on its own, so one failing read doesn't blank the page
 const settle = async (fn) => {
   try { return { ok: true, value: await fn() }; }
-  catch (err) { console.error('[ops]', err); return { ok: false, error: err.name ?? 'Error' }; }
+  catch (err) { console.error('[ops]', err); return { ok: false, error: err.message ?? err.name ?? 'Error' }; }
 };
 
-const ROUTES = ['photos', 'contexts', 'move', 'join'];
-const SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
-const ERROR_SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
+const SOURCES = ROUTES;
+const ERROR_SOURCES = ROUTES;
 
+// Shape the daily query into what each section draws
 async function loadAll() {
-  const sum = (m, label, hourly) => readMetric(m, label ? [label] : [], { hourly });
-  const [limit429, callsHourly, callsByRoute, cacheStats, latency, errors, users] = await Promise.all([
-    settle(() => Promise.all(SOURCES.map((s) => sum('Flickr429', ['Source', s])))),
-    settle(() => sum('FlickrCalls', null, true)),
-    settle(() => Promise.all(ROUTES.map((r) => sum('FlickrCalls', ['Route', r])))),
-    settle(() => Promise.all(['hit', 'miss'].map((r) => sum('ContextCache', ['Result', r])))),
-    settle(() => Promise.all(['photos', 'contexts'].map((r) =>
-      readMetric('Latency', [['Route', r]], { percentiles: ['p50', 'p95'] })))),
-    settle(() => Promise.all(ERROR_SOURCES.map((s) => sum('AppError', ['Source', s])))),
+  const daily = settle(readDaily);
+  const field = (d, f, route) => d.value[f]?.[route] ?? {};
+  const fromDaily = async (pick) => {
+    const d = await daily;
+    return d.ok ? { ok: true, value: pick(d) } : d;
+  };
+  const addDays = (maps) => {
+    const out = {};
+    for (const m of maps) for (const [k, v] of Object.entries(m)) out[k] = (out[k] ?? 0) + v;
+    return out;
+  };
+  const [limit429, callsByRoute, cacheStats, latency, errors, callsHourly, users] = await Promise.all([
+    fromDaily((d) => SOURCES.map((r) => field(d, 'r429', r))),
+    fromDaily((d) => ROUTES.map((r) => field(d, 'calls', r))),
+    fromDaily((d) => [
+      addDays(ROUTES.map((r) => field(d, 'hit', r))),
+      addDays(ROUTES.map((r) => field(d, 'miss', r))),
+    ]),
+    fromDaily((d) => ['photos', 'contexts'].map((r) => {
+      const out = {};
+      for (const day of Object.keys(field(d, 'p50', r))) {
+        out[day] = { p50: field(d, 'p50', r)[day], p95: field(d, 'p95', r)[day] };
+      }
+      return out;
+    })),
+    fromDaily((d) => ERROR_SOURCES.map((r) => field(d, 'err', r))),
+    settle(readHourly),
     settle(readActiveUsers),
   ]);
   return { limit429, callsHourly, callsByRoute, cacheStats, latency, errors, users };
@@ -228,7 +254,7 @@ function rateLimitSection(r, days) {
   const total = series.reduce((a, s) => a + sumOf(s.values), 0);
   return `${stat(num(total), '429s in the last 30 days')}
 ${legend(series)}${barChart(days, series, { label: 'Daily Flickr 429s by source' })}
-${table(series.map((s) => [s.name, num(sumOf(s.values))]), ['Source', '30 days'])}`;
+${table(series.map((s) => [s.name, num(sumOf(s.values))]), ['Route', '30 days'])}`;
 }
 
 function volumeSection(r, hours) {
@@ -297,7 +323,6 @@ ${legend(series)}${barChart(days, series, { label: 'Daily non-429 errors by sour
 
 function usageSection(r, days) {
   if (!r.ok) return unavailable(r);
-  if (r.value === null) return '<p class="dim">Active users are read from Lambda logs, so this only shows when running on AWS.</p>';
   const { byDay, total } = r.value;
   const today = byDay[days.at(-1)] ?? 0;
   return `<div class="stats">${stat(num(today), 'active users today (UTC)')}${stat(num(total), 'distinct users in 30 days')}</div>
@@ -328,7 +353,7 @@ export function renderPage(d, now = Date.now()) {
     const days = dayAxis(now);
     const hours = hourAxis(now);
     const sections = [
-      ['rate', 'Rate limit', 'Flickr 429 responses, the thing we are trying to avoid', rateLimitSection(d.limit429, days)],
+      ['rate', 'Rate limit', 'Flickr 429 responses by API route, the thing we are trying to avoid', rateLimitSection(d.limit429, days)],
       ['volume', 'Call volume', 'How close we run to the 3,600 calls per hour per-key limit', volumeSection(d.callsHourly, hours)],
       ['efficiency', 'Efficiency', 'How many Flickr calls a page view costs, and how much the cache saves', efficiencySection(d.callsByRoute, d.cacheStats, days)],
       ['performance', 'Performance', 'Median (p50) and slowest 5% (p95) response times', performanceSection(d.latency, days)],
