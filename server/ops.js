@@ -1,0 +1,356 @@
+/**
+ * GROOPY — /ops dashboard
+ *
+ * Read-only, not linked from the site, server-rendered HTML with inline SVG
+ * charts (no client JS). Numbers come from the CloudWatch custom metrics
+ * written by server/metrics.js, plus one Logs Insights query for distinct
+ * users. Sections, top to bottom:
+ *   1. Rate limit   – 429s per day by source
+ *   2. Call volume  – Flickr calls per hour against the 3,600/hr limit
+ *   3. Efficiency   – calls per page view by route, contexts cache hit rate
+ *   4. Performance  – p50 / p95 latency for photos and contexts
+ *   5. Health       – errors that are not rate limits
+ *   6. Usage        – distinct active users per day
+ */
+
+import { CloudWatchClient, GetMetricStatisticsCommand } from '@aws-sdk/client-cloudwatch';
+import {
+  CloudWatchLogsClient, StartQueryCommand, GetQueryResultsCommand,
+} from '@aws-sdk/client-cloudwatch-logs';
+import { NAMESPACE } from './metrics.js';
+
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+const FLICKR_LIMIT_PER_HOUR = 3600;
+const DAYS = 30;
+const HOURS = 48;
+
+const cloudwatch = new CloudWatchClient({});
+const logs = new CloudWatchLogsClient({});
+
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (n) => Math.round(n).toLocaleString('en-GB');
+
+// ── Time axes ─────────────────────────────────────────────────────────────────
+
+const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
+const hourKey = (t) => new Date(t).toISOString().slice(0, 13);
+
+function dayAxis(now = Date.now()) {
+  const today = Date.parse(dayKey(now));
+  return Array.from({ length: DAYS }, (_, i) => dayKey(today - (DAYS - 1 - i) * DAY));
+}
+
+function hourAxis(at = Date.now()) {
+  const start = Date.parse(hourKey(at) + ':00:00Z');
+  return Array.from({ length: HOURS }, (_, i) => hourKey(start - (HOURS - 1 - i) * HOUR));
+}
+
+// ── CloudWatch reads ──────────────────────────────────────────────────────────
+
+// Returns { [bucketKey]: value } for one metric. `dims` is [] for the total.
+async function readMetric(metric, dims, { hourly = false, stat = 'Sum', percentiles } = {}) {
+  const step = hourly ? HOUR : DAY;
+  const span = hourly ? HOURS : DAYS;
+  const key = hourly ? hourKey : dayKey;
+  const end = new Date();
+  const start = new Date(Math.floor(end.getTime() / step) * step - (span - 1) * step);
+  const r = await cloudwatch.send(
+    new GetMetricStatisticsCommand({
+      Namespace: NAMESPACE,
+      MetricName: metric,
+      Dimensions: dims.map(([Name, Value]) => ({ Name, Value })),
+      StartTime: start,
+      EndTime: end,
+      Period: step / 1000,
+      ...(percentiles ? { ExtendedStatistics: percentiles } : { Statistics: [stat] }),
+    })
+  );
+  const out = {};
+  for (const p of r.Datapoints ?? []) {
+    out[key(p.Timestamp.getTime())] = percentiles ? p.ExtendedStatistics : p[stat];
+  }
+  return out;
+}
+
+// Distinct users per day (and over the whole window) from the photos_load log lines
+async function readActiveUsers() {
+  const group = process.env.AWS_LAMBDA_LOG_GROUP_NAME;
+  if (!group) return null; // not running on Lambda
+  const end = Math.floor(Date.now() / 1000);
+  const start = Math.floor(Date.parse(dayAxis()[0]) / 1000);
+
+  async function query(queryString) {
+    const { queryId } = await logs.send(
+      new StartQueryCommand({ logGroupName: group, startTime: start, endTime: end, queryString })
+    );
+    for (let i = 0; i < 20; i++) {
+      const r = await logs.send(new GetQueryResultsCommand({ queryId }));
+      if (r.status === 'Complete') {
+        return (r.results ?? []).map((row) => Object.fromEntries(row.map((f) => [f.field, f.value])));
+      }
+      if (['Failed', 'Cancelled', 'Timeout'].includes(r.status)) throw new Error(`Logs Insights ${r.status}`);
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
+    throw new Error('Logs Insights timed out');
+  }
+
+  // Match the raw log text so this works whatever the runtime's log prefix is
+  const base = 'filter @message like /"event":"photos_load"/ | parse @message /"user":"(?<user>[0-9a-f]+)"/';
+  const [perDay, overall] = await Promise.all([
+    query(`${base} | stats count_distinct(user) as users by bin(1d) as day`),
+    query(`${base} | stats count_distinct(user) as users`),
+  ]);
+  const byDay = {};
+  for (const row of perDay) byDay[String(row.day).slice(0, 10)] = Number(row.users);
+  return { byDay, total: Number(overall[0]?.users ?? 0) };
+}
+
+// Each part loads on its own, so one failing read doesn't blank the page
+const settle = async (fn) => {
+  try { return { ok: true, value: await fn() }; }
+  catch (err) { console.error('[ops]', err); return { ok: false, error: err.name ?? 'Error' }; }
+};
+
+const ROUTES = ['photos', 'contexts', 'move', 'join'];
+const SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
+const ERROR_SOURCES = ['photos', 'contexts', 'move', 'join', 'other'];
+
+async function loadAll() {
+  const sum = (m, label, hourly) => readMetric(m, label ? [label] : [], { hourly });
+  const [limit429, callsHourly, callsByRoute, cacheStats, latency, errors, users] = await Promise.all([
+    settle(() => Promise.all(SOURCES.map((s) => sum('Flickr429', ['Source', s])))),
+    settle(() => sum('FlickrCalls', null, true)),
+    settle(() => Promise.all(ROUTES.map((r) => sum('FlickrCalls', ['Route', r])))),
+    settle(() => Promise.all(['hit', 'miss'].map((r) => sum('ContextCache', ['Result', r])))),
+    settle(() => Promise.all(['photos', 'contexts'].map((r) =>
+      readMetric('Latency', [['Route', r]], { percentiles: ['p50', 'p95'] })))),
+    settle(() => Promise.all(ERROR_SOURCES.map((s) => sum('AppError', ['Source', s])))),
+    settle(readActiveUsers),
+  ]);
+  return { limit429, callsHourly, callsByRoute, cacheStats, latency, errors, users };
+}
+
+let loaded = null; // { at, data }
+async function load() {
+  if (loaded && Date.now() - loaded.at < 60_000) return loaded.data;
+  const data = await loadAll();
+  loaded = { at: Date.now(), data };
+  return data;
+}
+
+// ── Chart helpers (inline SVG) ────────────────────────────────────────────────
+
+const PALETTE = ['#c0392b', '#e67e22', '#2980b9', '#8e44ad', '#7f8c8d'];
+const W = 600, H = 170, PAD_L = 40, PAD_B = 22, PAD_T = 8;
+const plotW = W - PAD_L, plotH = H - PAD_B - PAD_T;
+
+function axes(keys, yMax, fmt, labelOf) {
+  const slot = plotW / keys.length;
+  const idx = [0, Math.floor(keys.length / 2), keys.length - 1];
+  const xs = idx.map((i) => {
+    const anchor = i === 0 ? 'start' : i === keys.length - 1 ? 'end' : 'middle';
+    return `<text x="${(PAD_L + i * slot + slot / 2).toFixed(1)}" y="${H - 6}" fill="#888" font-size="11" text-anchor="${anchor}">${esc(labelOf(keys[i]))}</text>`;
+  }).join('');
+  return `<line x1="${PAD_L}" y1="${PAD_T + plotH}" x2="${W}" y2="${PAD_T + plotH}" stroke="#444"/>
+<text x="${PAD_L - 6}" y="${PAD_T + 10}" fill="#888" font-size="11" text-anchor="end">${esc(fmt(yMax))}</text>
+<text x="${PAD_L - 6}" y="${PAD_T + plotH}" fill="#888" font-size="11" text-anchor="end">${esc(fmt(0))}</text>${xs}`;
+}
+
+const dayLabel = (k) => k.slice(5);
+const hourLabel = (k) => `${k.slice(5, 10)} ${k.slice(11)}:00`;
+
+// series: [{ name, colour, values: { key: number } }] stacked
+function barChart(keys, series, { label, fmt = num, labelOf = dayLabel } = {}) {
+  const totals = keys.map((k) => series.reduce((a, s) => a + (s.values[k] ?? 0), 0));
+  const yMax = Math.max(1, ...totals);
+  const slot = plotW / keys.length;
+  const barW = Math.max(2, slot * 0.7);
+  const bars = keys.map((k, i) => {
+    const x = PAD_L + i * slot + (slot - barW) / 2;
+    let y = PAD_T + plotH;
+    const segs = series.map((s) => {
+      const v = s.values[k] ?? 0;
+      if (!v) return '';
+      const h = (v / yMax) * plotH;
+      y -= h;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${s.colour}"><title>${esc(k)} ${esc(s.name)}: ${esc(fmt(v))}</title></rect>`;
+    }).join('');
+    return segs || `<rect x="${x.toFixed(1)}" y="${PAD_T + plotH - 1}" width="${barW.toFixed(1)}" height="1" fill="#333"><title>${esc(k)}: 0</title></rect>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}">${axes(keys, yMax, fmt, labelOf)}${bars}</svg>`;
+}
+
+// series: [{ name, colour, values: { key: number } }]; missing keys break the line.
+// ref: optional { value, label } horizontal reference line.
+function lineChart(keys, series, { label, fmt = num, labelOf = dayLabel, yMax: fixedMax, ref } = {}) {
+  const dataMax = Math.max(0, ...series.flatMap((s) => keys.map((k) => s.values[k] ?? 0)));
+  const yMax = fixedMax ?? Math.max(1, dataMax * 1.1, ref ? ref.value * 1.1 : 0);
+  const slot = plotW / keys.length;
+  const X = (i) => PAD_L + i * slot + slot / 2;
+  const Y = (v) => PAD_T + plotH - (Math.min(v, yMax) / yMax) * plotH;
+  const lines = series.map((s) => {
+    let path = '', pen = false;
+    const dots = [];
+    keys.forEach((k, i) => {
+      const v = s.values[k];
+      if (v === undefined) { pen = false; return; }
+      path += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)} `;
+      pen = true;
+      dots.push(`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${keys.length > 40 ? 1.6 : 2.4}" fill="${s.colour}"><title>${esc(k)} ${esc(s.name)}: ${esc(fmt(v))}</title></circle>`);
+    });
+    return `<path d="${path}" fill="none" stroke="${s.colour}" stroke-width="1.5"/>${dots.join('')}`;
+  }).join('');
+  const refLine = ref
+    ? `<line x1="${PAD_L}" y1="${Y(ref.value).toFixed(1)}" x2="${W}" y2="${Y(ref.value).toFixed(1)}" stroke="#e74c3c" stroke-dasharray="5 4"/>
+<text x="${W}" y="${(Y(ref.value) - 4).toFixed(1)}" fill="#e74c3c" font-size="11" text-anchor="end">${esc(ref.label)}</text>`
+    : '';
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}">${axes(keys, yMax, fmt, labelOf)}${refLine}${lines}</svg>`;
+}
+
+const legend = (series) => `<div class="legend">${series.map((s) =>
+  `<span class="key"><i style="background:${s.colour}"></i>${esc(s.name)}</span>`).join('')}</div>`;
+
+const stat = (value, caption) => `<div class="stat"><div class="big">${esc(value)}</div><div class="dim">${esc(caption)}</div></div>`;
+
+const table = (rows, head) => `<table>${head ? `<tr>${head.map((h, i) => `<th${i ? ' class="n"' : ''}>${esc(h)}</th>`).join('')}</tr>` : ''}${rows.map((r) =>
+  `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
+
+const unavailable = (r) => `<p class="dim">Could not read this data (${esc(r.error)}).</p>`;
+
+const sumOf = (values) => Object.values(values).reduce((a, b) => a + b, 0);
+
+// ── Sections ──────────────────────────────────────────────────────────────────
+
+function rateLimitSection(r, days) {
+  if (!r.ok) return unavailable(r);
+  const series = SOURCES.map((s, i) => ({ name: s, colour: PALETTE[i], values: r.value[i] }));
+  const total = series.reduce((a, s) => a + sumOf(s.values), 0);
+  return `${stat(num(total), '429s in the last 30 days')}
+${legend(series)}${barChart(days, series, { label: 'Daily Flickr 429s by source' })}
+${table(series.map((s) => [s.name, num(sumOf(s.values))]), ['Source', '30 days'])}`;
+}
+
+function volumeSection(r, hours) {
+  if (!r.ok) return unavailable(r);
+  const values = r.value;
+  const peak = Math.max(0, ...Object.values(values));
+  const last24 = hours.slice(-24).reduce((a, k) => a + (values[k] ?? 0), 0);
+  const series = [{ name: 'Flickr calls per hour', colour: '#2980b9', values }];
+  return `<div class="stats">${stat(num(peak), `peak hour (last ${HOURS}h)`)}${stat(`${Math.round((peak / FLICKR_LIMIT_PER_HOUR) * 100)}%`, 'of the hourly limit at peak')}${stat(num(last24), 'calls in the last 24h')}</div>
+${lineChart(hours, series, { label: 'Flickr calls per hour', labelOf: hourLabel, ref: { value: FLICKR_LIMIT_PER_HOUR, label: `limit ${num(FLICKR_LIMIT_PER_HOUR)}/hr` } })}
+<p class="dim">Hours are UTC. Each page view costs one photos search plus one contexts call per uncached photo.</p>`;
+}
+
+function efficiencySection(calls, cacheR, days) {
+  let html = '';
+  if (calls.ok) {
+    const perRoute = ROUTES.map((route, i) => ({ route, n: sumOf(calls.value[i]) }));
+    const views = perRoute[0].n; // one photos search per page view
+    const rows = perRoute.map(({ route, n }) => [route, num(n), views ? (n / views).toFixed(1) : '–']);
+    const all = perRoute.reduce((a, x) => a + x.n, 0);
+    rows.push(['all routes', num(all), views ? (all / views).toFixed(1) : '–']);
+    html += `<h3>Flickr calls per page view (30 days)</h3>${table(rows, ['Route', 'Calls', 'Per page view'])}`;
+  } else html += unavailable(calls);
+
+  if (cacheR.ok) {
+    const [hit, miss] = cacheR.value;
+    const rate = {};
+    days.forEach((k) => {
+      const t = (hit[k] ?? 0) + (miss[k] ?? 0);
+      if (t) rate[k] = (hit[k] ?? 0) / t * 100;
+    });
+    const h = sumOf(hit), t = h + sumOf(miss);
+    html += `<h3>Contexts cache hit rate</h3>${stat(t ? `${Math.round((h / t) * 100)}%` : '–', `of ${num(t)} contexts lookups in 30 days were served without a Flickr call`)}
+${lineChart(days, [{ name: 'hit rate %', colour: '#27ae60', values: rate }], { label: 'Daily contexts cache hit rate', fmt: (v) => `${Math.round(v)}%`, yMax: 100 })}
+<p class="dim">The cache lives in each Lambda instance, so a cold start begins empty.</p>`;
+  } else html += unavailable(cacheR);
+  return html;
+}
+
+function performanceSection(r, days) {
+  if (!r.ok) return unavailable(r);
+  const [photos, contexts] = r.value;
+  const pick = (m, p) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v[p]]).filter(([, v]) => v !== undefined));
+  const series = [
+    { name: 'photos p50', colour: '#2980b9', values: pick(photos, 'p50') },
+    { name: 'photos p95', colour: '#7fb3d5', values: pick(photos, 'p95') },
+    { name: 'contexts p50', colour: '#e67e22', values: pick(contexts, 'p50') },
+    { name: 'contexts p95', colour: '#f0b27a', values: pick(contexts, 'p95') },
+  ];
+  const latest = (s) => { const ks = Object.keys(s.values).sort(); return ks.length ? s.values[ks.at(-1)] : undefined; };
+  const ms = (v) => `${Math.round(v)} ms`;
+  const rows = series.map((s) => [s.name, latest(s) === undefined ? '–' : ms(latest(s))]);
+  return `${legend(series)}${lineChart(days, series, { label: 'Daily p50 and p95 latency', fmt: ms })}
+${table(rows, ['Most recent day with data', 'Latency'])}
+<p class="dim">Time for this server to answer, including the Flickr call; excludes the network to the browser.</p>`;
+}
+
+function healthSection(r, days) {
+  if (!r.ok) return unavailable(r);
+  const series = ERROR_SOURCES.map((s, i) => ({ name: s, colour: PALETTE[i], values: r.value[i] }));
+  const total = series.reduce((a, s) => a + sumOf(s.values), 0);
+  return `${stat(num(total), 'errors in the last 30 days (not counting 429s)')}
+${legend(series)}${barChart(days, series, { label: 'Daily non-429 errors by source' })}
+<p class="dim">Server 500s, plus contexts lookups that failed for a reason other than rate limiting.</p>`;
+}
+
+function usageSection(r, days) {
+  if (!r.ok) return unavailable(r);
+  if (r.value === null) return '<p class="dim">Active users are read from Lambda logs, so this only shows when running on AWS.</p>';
+  const { byDay, total } = r.value;
+  const today = byDay[days.at(-1)] ?? 0;
+  return `<div class="stats">${stat(num(today), 'active users today (UTC)')}${stat(num(total), 'distinct users in 30 days')}</div>
+${barChart(days, [{ name: 'active users', colour: '#16a085', values: byDay }], { label: 'Distinct active users per day' })}
+<p class="dim">A user is active on a day if they loaded their photos. Ids are hashed in the logs.</p>`;
+}
+
+// ── Page ──────────────────────────────────────────────────────────────────────
+
+const CSS = `
+body{font:14px system-ui,sans-serif;background:#111;color:#ddd;margin:2rem auto;max-width:680px;padding:0 1rem}
+h1{font-size:1.3rem;margin-bottom:.2rem}
+section{background:#181818;border:1px solid #262626;border-radius:8px;padding:.2rem 1rem 1rem;margin-top:1.2rem}
+h2{font-size:1.05rem;margin:1rem 0 .1rem}h3{font-size:.9rem;margin:1.2rem 0 .4rem;color:#bbb}
+.sub{color:#888;margin:0 0 .8rem}
+table{border-collapse:collapse;width:100%;margin-top:.5rem}
+td,th{padding:3px 8px;border-bottom:1px solid #222;text-align:left;font-weight:normal}
+th{color:#888;font-size:12px}.n{text-align:right;font-variant-numeric:tabular-nums}
+.big{font-size:1.9rem;font-weight:600}.dim{color:#888;font-size:13px}
+.stats{display:flex;gap:2rem;flex-wrap:wrap}.stat{margin-bottom:.4rem}
+.legend{font-size:12px;color:#aaa;margin:4px 0 8px}.key{margin-right:12px}
+.key i{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:middle}
+nav{margin:.6rem 0;font-size:13px}nav a{color:#7fb3d5;margin-right:12px;text-decoration:none}
+`;
+
+// Pure: data in, HTML out. Exported so the page can be tested with sample data.
+export function renderPage(d, now = Date.now()) {
+    const days = dayAxis(now);
+    const hours = hourAxis(now);
+    const sections = [
+      ['rate', 'Rate limit', 'Flickr 429 responses, the thing we are trying to avoid', rateLimitSection(d.limit429, days)],
+      ['volume', 'Call volume', 'How close we run to the 3,600 calls per hour per-key limit', volumeSection(d.callsHourly, hours)],
+      ['efficiency', 'Efficiency', 'How many Flickr calls a page view costs, and how much the cache saves', efficiencySection(d.callsByRoute, d.cacheStats, days)],
+      ['performance', 'Performance', 'Median (p50) and slowest 5% (p95) response times', performanceSection(d.latency, days)],
+      ['health', 'Health', 'Failures that are not rate limits', healthSection(d.errors, days)],
+      ['usage', 'Usage', 'Who is using it', usageSection(d.users, days)],
+    ];
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Groopy ops</title><style>${CSS}</style></head><body>
+<h1>Groopy ops</h1>
+<div class="dim">Updated every minute. Days and hours are UTC. Counting began when each metric was first deployed, so earlier periods show 0.</div>
+<nav>${sections.map(([id, title]) => `<a href="#${id}">${esc(title)}</a>`).join('')}</nav>
+${sections.map(([id, title, sub, body]) => `<section id="${id}"><h2>${esc(title)}</h2><p class="sub">${esc(sub)}</p>${body}</section>`).join('\n')}
+</body></html>`;
+}
+
+export async function opsPage(_req, res) {
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+  try {
+    res.type('html').send(renderPage(await load()));
+  } catch (err) {
+    console.error('[ops] failed to build page:', err);
+    res.status(502).type('text/plain').send('Could not read metrics');
+  }
+}
