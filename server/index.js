@@ -217,6 +217,22 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
 // Replaces the old N+1 pattern of one /photo/:id call per photo.
 //
 
+const CONTEXT_CONCURRENCY = 5;
+
+// Map items through fn with at most `limit` calls in flight; preserves order.
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 app.get('/api/contexts', requireAuth, async (req, res, next) => {
   try {
     const ids = (req.query.ids || '').split(',').filter(Boolean);
@@ -225,14 +241,14 @@ app.get('/api/contexts', requireAuth, async (req, res, next) => {
       return res.json({});
     }
 
+    // Run at most CONTEXT_CONCURRENCY Flickr calls at once for this request,
+    // so one page of photos doesn't burst straight into the shared API key limit.
     const client = flickrClient(req);
-    const results = await Promise.all(
-      ids.map((id) =>
-        client.photos
-          .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
-          .then((r) => ({ id, ...r.body }))
-          .catch(() => ({ id, pool: [], set: [] }))
-      )
+    const results = await mapWithConcurrency(ids, CONTEXT_CONCURRENCY, (id) =>
+      client.photos
+        .getAllContexts({ api_key: FLICKR_API_KEY, photo_id: id })
+        .then((r) => ({ id, ...r.body }))
+        .catch(() => ({ id, pool: [], set: [] }))
     );
 
     const byId = {};
