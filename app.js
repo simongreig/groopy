@@ -80,8 +80,8 @@ function frickr(req) {
   return new Flickr(Flickr.OAuth.createPlugin(
     flickrOptions.api_key,
     flickrOptions.api_secret,
-    req.cookies.groopy.access_token,
-    req.cookies.groopy.access_secret
+    req.cookies.groopy2.access_token,
+    req.cookies.groopy2.access_secret
   ));
 }
 
@@ -95,6 +95,13 @@ function frickr(req) {
 //******************************************************************************
 function fail(res, err, id) {
   err = err || {};
+  // Flickr error 98 = invalid/expired auth token (e.g. the user revoked access).
+  // The front end sends the user to sign in again on code 999 ("not logged on").
+  if (String(err.code) === "98") {
+    res.clearCookie('groopy2');
+    res.end(JSON.stringify({"stat":"fail", "code":"999", "message":"Not logged on"}));
+    return;
+  }
   var body = {
     stat: "fail",
     code: err.code || err.status || 0,
@@ -121,10 +128,11 @@ app.get('/authcallback', function (req, res) {
   cookie_content = req.query;
   cookie_content.user_id = req.query.raw.user_nsid ;
 
+  res.clearCookie('groopy');   // drop any cookie left from the previous Flickr key
   var expire_time = 5 * 365 * 24 * 3600000;  // 5 years
   // httpOnly: the browser code never reads this cookie, so scripts can't either.
   // secure only when the request really was HTTPS (so local http still works).
-  res.cookie('groopy' , cookie_content, {maxAge : expire_time, httpOnly : true, secure : req.secure, sameSite : 'lax'});
+  res.cookie('groopy2' , cookie_content, {maxAge : expire_time, httpOnly : true, secure : req.secure, sameSite : 'lax'});
 
   res.redirect(flickrOptions.post_auth_redirect);
 });
@@ -137,7 +145,8 @@ app.get('/authcallback', function (req, res) {
 //******************************************************************************
 app.get('/logout', function(req,res){
   // TODO this should be one cookie storing an object.
-  res.clearCookie('groopy');
+  res.clearCookie('groopy2');
+  res.clearCookie('groopy');   // the old cookie (tokens from the previous Flickr key)
   res.send('Logged out');
 });
 
@@ -169,18 +178,18 @@ app.get('/photos', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
 
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   var params = {
     api_key: flickrOptions.api_key,
-    user_id: req.cookies.groopy.user_id,
+    user_id: req.cookies.groopy2.user_id,
     privacy_filter: 1,
     extras: "views, url_q, count_faves"
   } ;
@@ -227,17 +236,17 @@ app.get('/faves/:photo_id', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   var params = {
     api_key: flickrOptions.api_key,
-    user_id: req.cookies.groopy.user_id,
+    user_id: req.cookies.groopy2.user_id,
     photo_id: req.params.photo_id
   } ;
 
@@ -264,12 +273,12 @@ app.get('/photo/:photo_id', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   var params = {
@@ -298,12 +307,12 @@ app.get('/move/:photo_id/:from_pool/:to_pool', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   var result = {};
@@ -376,12 +385,12 @@ app.get('/group/:group_id', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   var params = {
@@ -426,12 +435,12 @@ app.get('/:text', function (req, res) {
 
   // Check if the user is logged on.  If they are not then it will
   // initiate the oauth flow.
-  if (!req.cookies.groopy) {
+  if (!req.cookies.groopy2) {
     res.end(JSON.stringify({"stat":"fail", "code":"999","message":"Not logged on"}));
     return;
   } else {
     // Refresh the cookie expiry.
-    req.cookies.groopy.maxAge = 28 * 24 * 3600000; // 4 weeks
+    req.cookies.groopy2.maxAge = 28 * 24 * 3600000; // 4 weeks
   }
 
   res.redirect('/#/' + req.params.text);
