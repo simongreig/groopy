@@ -74,7 +74,7 @@ sam deploy \
     "FlickrApiKey=${FLICKR_API_KEY}" \
     "FlickrApiSecret=${FLICKR_API_SECRET}" \
     "SessionSecret=${SESSION_SECRET}" \
-    "PreviousSessionSecret=${PREVIOUS_SESSION_SECRET:-}"
+    ${PREVIOUS_SESSION_SECRET:+"PreviousSessionSecret=${PREVIOUS_SESSION_SECRET}"}
 
 output() {
   aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
