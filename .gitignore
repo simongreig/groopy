@@ -11,4 +11,8 @@ data/flickr/.DS_Store
 # Secrets and dependencies
 .env*
 !.env.example
+!deploy/.env.deploy.example
 node_modules/
+
+# Lambda build output
+.lambda/

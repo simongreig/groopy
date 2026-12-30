@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Groopy v2 (Express + AngularJS) on Lambda via the AWS Lambda Web Adapter,
+  behind CloudFront on its own domain.
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: v2.flickrgroopy.net
+    Description: Public hostname. Also used as the OAuth callback origin.
+  ExtraDomainName:
+    Type: String
+    Default: ''
+    Description: Optional second hostname that serves the same app (used during cut-over).
+  CertificateArn:
+    Type: String
+    Description: >
+      ACM certificate ARN covering every hostname above. MUST be in us-east-1
+      (CloudFront requirement) - create it with deploy/request-cert.sh.
+  FlickrApiKey:
+    Type: String
+    NoEcho: true
+  FlickrApiSecret:
+    Type: String
+    NoEcho: true
+  SessionSecret:
+    Type: String
+    NoEcho: true
+    Description: Secret that signs the short-lived OAuth session cookie.
+  FlickrPermissions:
+    Type: String
+    Default: write
+    AllowedValues: [read, write, delete]
+  GroopyMsg:
+    Type: String
+    Default: ''
+    Description: Optional site banner message (shown by the app from /message).
+
+Conditions:
+  HasExtraDomain: !Not [!Equals [!Ref ExtraDomainName, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 30
+
+Resources:
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-api'
+      CodeUri: ../.lambda/
+      Handler: run.sh
+      Layers:
+        - !Sub 'arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:27'
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_PORT: '8080'
+          AWS_LWA_READINESS_CHECK_PATH: /message
+          PORT: '8080'
+          NODE_ENV: prod
+          FLICKR_API_KEY: !Ref FlickrApiKey
+          FLICKR_API_SECRET: !Ref FlickrApiSecret
+          FLICKR_SESSION_SECRET1: !Ref SessionSecret
+          FLICKR_PERMISSIONS: !Ref FlickrPermissions
+          FLICKR_CALLBACK: /authcallback
+          FLICKR_POST_AUTH_REDIRECT: /
+          FLICKR_ORIGIN: !Sub 'https://${DomainName}'
+          GROOPY_MSG: !Ref GroopyMsg
+      FunctionUrlConfig:
+        AuthType: NONE
+
+  # Since Oct 2025 a public Function URL needs BOTH of these permissions.
+  # SAM creates the InvokeFunctionUrl one; this adds InvokeFunction.
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
+      RetentionInDays: 30
+
+  # One origin: the whole app (static files and API) is served by Express.
+  # Nothing is cached and every cookie/query string is forwarded, so behaviour
+  # matches the Lightsail deployment.
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName}'
+        Aliases: !If
+          - HasExtraDomain
+          - [!Ref DomainName, !Ref ExtraDomainName]
+          - [!Ref DomainName]
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+          - Id: api
+            DomainName: !Select [2, !Split ['/', !GetAtt ApiFunctionUrl.FunctionUrl]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+              OriginReadTimeout: 30
+            OriginCustomHeaders:
+              # Express needs to know the original request was HTTPS so cookies
+              # get the `secure` flag (`trust proxy` in app.js).
+              - HeaderName: X-Forwarded-Proto
+                HeaderValue: https
+        DefaultCacheBehavior:
+          TargetOriginId: api
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          Compress: true
+          # Managed: CachingDisabled
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          # Managed: AllViewerExceptHostHeader (forwards cookies + query strings)
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+
+Outputs:
+  DistributionId:
+    Value: !Ref Distribution
+  DistributionDomainName:
+    Description: Point a DNS CNAME for DomainName at this value.
+    Value: !GetAtt Distribution.DomainName
+  AppUrl:
+    Value: !Sub 'https://${DomainName}'

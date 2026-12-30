@@ -13,11 +13,13 @@ const Flickr = require('flickr-sdk')
 // NOTE: Groopy needs two .env files to run.  .env.local and .env.prod
 
 const envFile = ".env." + process.env.NODE_ENV
-var habitat = require("habitat"),
-    env = habitat.load(envFile),
+var habitat = require("habitat");
+habitat.load(envFile);   // optional: on Lambda the settings are real environment variables
+var env = new habitat(),
     flickrOptions = env.get("FLICKR");
 
-console.log ("Loaded options:", flickrOptions);
+// (Deliberately not logging the options: they contain the Flickr secret and
+// the session secret, and logs are kept in CloudWatch.)
 
 
 // Constants
@@ -42,6 +44,9 @@ var grant = new Grant (
 
 // App
 const app = express();
+
+// Behind CloudFront/Lambda the original request was HTTPS (see X-Forwarded-Proto)
+app.set('trust proxy', true);
 
 var path = require('path');
 app.use(express.static(path.join(__dirname, 'public')));
@@ -83,19 +88,43 @@ function frickr(req) {
 
 //******************************************************************************
 //
+// Sends a failed Flickr call back to the browser as {stat, code, message}.
+// The raw error object must never be sent or logged: it contains the request
+// that failed, including the user's OAuth token and signature.
+//
+//******************************************************************************
+function fail(res, err, id) {
+  err = err || {};
+  var body = {
+    stat: "fail",
+    code: err.code || err.status || 0,
+    message: String(err.message || "Request failed").slice(0, 200)
+  };
+  if (id) {
+    body.id = id;
+  }
+  console.log("[error] " + body.code + " " + body.message);
+  res.end(JSON.stringify(body));
+}
+
+
+//******************************************************************************
+//
 // The authentication call back once the call to the server is complete.
 // All it does is store the access toke and secret in the cookie.
 //
 //******************************************************************************
 app.get('/authcallback', function (req, res) {
   // TODO this should be one cookie storing an object.
-  console.log("Logged on " + req.query.raw.username + " (" + req.query.raw.user_nsid + ")");
+  console.log("Sign-in");
   var cookie_content = {};
   cookie_content = req.query;
   cookie_content.user_id = req.query.raw.user_nsid ;
 
   var expire_time = 5 * 365 * 24 * 3600000;  // 5 years
-  res.cookie('groopy' , cookie_content, {maxAge : expire_time});
+  // httpOnly: the browser code never reads this cookie, so scripts can't either.
+  // secure only when the request really was HTTPS (so local http still works).
+  res.cookie('groopy' , cookie_content, {maxAge : expire_time, httpOnly : true, secure : req.secure, sameSite : 'lax'});
 
   res.redirect(flickrOptions.post_auth_redirect);
 });
@@ -122,7 +151,7 @@ app.get('/flickr_test', function (req, res) {
   frickr(req).test.login().then(function (resp) {
     res.end(JSON.stringify(resp.body));
   }).catch(function (err) {
-    res.end(JSON.stringify(err));
+    fail(res, err);
   });
 });
 
@@ -183,7 +212,7 @@ app.get('/photos', function (req, res) {
     resp.body.flickr_time_taken = new Date().getTime() - start;
     res.end(JSON.stringify(resp.body));
   }).catch(function (err) {
-    res.end(JSON.stringify(err));
+    fail(res, err);
   });
 });
 
@@ -217,7 +246,7 @@ app.get('/faves/:photo_id', function (req, res) {
     resp.body.flickr_time_taken = new Date().getTime() - start;
     res.end(JSON.stringify(resp.body));
   }).catch(function (err) {
-    res.end(JSON.stringify(err));
+    fail(res, err);
   });
 });
 
@@ -255,7 +284,7 @@ app.get('/photo/:photo_id', function (req, res) {
     resp.body.flickr_time_taken = new Date().getTime() - start;
     res.end(JSON.stringify(resp.body));
   }).catch(function (err) {
-    res.end(JSON.stringify(err));
+    fail(res, err);
   });
 });
 
@@ -322,7 +351,7 @@ app.get('/move/:photo_id/:from_pool/:to_pool', function (req, res) {
           res.end(JSON.stringify(body));
         }
       }).catch(function (err) {
-        res.end(JSON.stringify(err));
+        fail(res, err);
       });
 
     } else {
@@ -330,8 +359,7 @@ app.get('/move/:photo_id/:from_pool/:to_pool', function (req, res) {
       res.end(JSON.stringify(body));
     }
   }).catch(function (err) {
-    err.id=req.params.photo_id;
-    res.end(JSON.stringify(err));
+    fail(res, err, req.params.photo_id);
   });
 });
 
@@ -366,7 +394,7 @@ app.get('/group/:group_id', function (req, res) {
     resp.body.group_id = req.params.group_id;
     res.end(JSON.stringify(resp.body));
   }).catch(function (err) {
-    res.end(JSON.stringify(err));
+    fail(res, err);
   });
 });
 
