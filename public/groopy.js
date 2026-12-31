@@ -378,6 +378,14 @@
           $window.location.href = GetBaseURL() + "/connect/flickr";
         }
 
+        // Flickr refused the search (e.g. rate limit). There is no photos list,
+        // so show the message instead of spinning forever.
+        if (response.data.stat == "fail" || !response.data.photos) {
+          $scope.error_string = "Flickr is busy right now, please try again in a few minutes. (" + (response.data.message || "no photos returned") + ")";
+          $scope.details = null;
+          return;
+        }
+
         // Set the maximum pages
         $scope.totalPages = response.data.photos.pages *10;
 
@@ -492,6 +500,11 @@
           }
 
         }
+      }, function (err) {
+        // The request itself failed (network error, timeout or server error).
+        console.log("Photo search failed", url, err && err.status);
+        $scope.error_string = "Could not load photos. Please refresh the page and try again.";
+        $scope.details = null;
       });
 
       //******************************************************************************
