@@ -191,7 +191,7 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
       api_key: FLICKR_API_KEY,
       user_id: req.user.nsid,
       privacy_filter: 1,
-      extras: 'views,url_q,url_n,count_faves',
+      extras: 'views,url_q,url_n,url_z,count_faves',
       per_page: Math.min(Number(req.query.per_page) || 25, 100),
       page: Number(req.query.page) || 1,
     };

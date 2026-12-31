@@ -48,8 +48,9 @@ function useFade(active, duration = 1000) {
  *    in flight and fades out when it completes.
  */
 export default function PhotoTile({ photo, context, groupId, isPending, moveError, onMove }) {
-  // 320px image (centre-cropped by CSS); falls back to the 150px square
-  const imgUrl = photo.url_n || photo.url_q;
+  // 640px image (centre-cropped by CSS) so tiles stay sharp on retina phones.
+  // Falls back to 320px, then the 150px square, if a size isn't available.
+  const imgUrl = photo.url_z || photo.url_n || photo.url_q;
 
   // ── Preload CDN image in the background ───────────────────────────────────
   // Start fetching the image immediately so it is in the browser cache by the
