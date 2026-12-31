@@ -344,48 +344,76 @@ app.get('/move/:photo_id/:from_pool/:to_pool', function (req, res) {
     group_id: req.params.to_pool
   } ;
 
-  frickr(req).groups.pools.add(params).then(function (resp) {
-    // This is the real response.  It is either ok or fail.
-    // If the add failed (eg the photo lmit is reached) then exit now with
-    // a useful error message.
-    var body = resp.body;
-
-    if (body.stat == "fail") {
-      // The add failed so return the error string.
-      res.end(JSON.stringify(body));
+  // Remove the photo from the old group, then respond.  If the 'from pool' is
+  // undefined then there is nothing to remove so just respond ok.
+  function removeFromOldPool(addBody) {
+    if (req.params.from_pool == "undefined") {
+      addBody.id = req.params.photo_id;
+      res.end(JSON.stringify(addBody));
       return;
     }
 
-    // Ok so still here then?  If so then the add worked and time to do the remove
-    // If the 'from pool' is undefined then don't bother to do the remove, just
-    // respond back as part of the ELSE statement.
-    if (req.params.from_pool != "undefined") {
-      var params = {
-        api_key: flickrOptions.api_key,
-        photo_id: req.params.photo_id,
-        group_id: req.params.from_pool
-      } ;
+    var removeParams = {
+      api_key: flickrOptions.api_key,
+      photo_id: req.params.photo_id,
+      group_id: req.params.from_pool
+    } ;
 
-      frickr(req).groups.pools.remove(params).then(function (resp) {
-        var body = resp.body;
-        if (!body) {
-          var resultbody = {};
-          resultbody.id = req.params.photo_id;
-          resultbody.stat = "ok";
-          res.end(JSON.stringify(resultbody));
-        } else {
-          body.id = req.params.photo_id;
-          res.end(JSON.stringify(body));
-        }
-      }).catch(function (err) {
-        fail(res, err);
-      });
+    frickr(req).groups.pools.remove(removeParams).then(function (resp) {
+      var body = resp.body;
+      if (!body) {
+        var resultbody = {};
+        resultbody.id = req.params.photo_id;
+        resultbody.stat = "ok";
+        res.end(JSON.stringify(resultbody));
+      } else {
+        body.id = req.params.photo_id;
+        res.end(JSON.stringify(body));
+      }
+    }).catch(function (err) {
+      fail(res, err, req.params.photo_id);
+    });
+  }
 
-    } else {
-      body.id=req.params.photo_id;
-      res.end(JSON.stringify(body));
-    }
+  // Flickr error 3 ("already in pool") comes from the group's own pool list,
+  // which can hold a stale record the photo's own list (getAllContexts) doesn't
+  // show.  Only trust it, and go on to remove the photo from the old group, if
+  // the photo itself lists the target group.  Otherwise leave the old group
+  // alone so the photo is never left in no Views group.
+  function handleAlreadyInPool() {
+    frickr(req).photos.getAllContexts({
+      api_key: flickrOptions.api_key,
+      photo_id: req.params.photo_id
+    }).then(function (resp) {
+      var pools = (resp.body && resp.body.pool) || [];
+      var inTarget = pools.some(function (p) { return p.id == req.params.to_pool; });
+      if (inTarget) {
+        removeFromOldPool({stat: "ok"});
+      } else {
+        res.end(JSON.stringify({
+          stat: "fail",
+          code: "stale-pool",
+          id: req.params.photo_id,
+          message: "Flickr says this photo is already in that group, but the photo itself doesn't list the group. " +
+                   "It has not been removed from its current group. This looks like a stale record at Flickr: " +
+                   "remove the photo from that group on Flickr, then try again."
+        }));
+      }
+    }).catch(function (err) {
+      fail(res, err, req.params.photo_id);
+    });
+  }
+
+  // The Flickr client rejects the promise when Flickr returns stat "fail", so
+  // add failures (eg the photo limit is reached) arrive in the catch below.
+  frickr(req).groups.pools.add(params).then(function (resp) {
+    removeFromOldPool(resp.body);
   }).catch(function (err) {
+    if (err && String(err.code) === "3") {
+      handleAlreadyInPool();
+      return;
+    }
+    // Any other failure: return the error so the UI can show it.
     fail(res, err, req.params.photo_id);
   });
 });
