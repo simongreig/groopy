@@ -132,7 +132,7 @@ export function parseErrorLine(message) {
       if (o.event !== 'err') return null;
       return {
         route: String(o.route ?? 'other'), status: o.status, code: o.code,
-        msg: String(o.msg ?? ''), method: o.method, photo: o.photo,
+        msg: String(o.msg ?? ''), method: o.method, photo: o.photo, user: o.user,
       };
     } catch { return null; }
   }
@@ -459,11 +459,16 @@ export function renderErrorPage({ route, day, result }) {
     return `${head}<p class="dim">No error lines found. They may have aged out of the 30-day log retention, or this error was not logged.</p></body></html>`;
   }
   const codeOf = (e) => (e.code !== undefined ? String(e.code) : e.legacy !== undefined ? `${e.legacy} (HTTP status or Flickr code)` : '–');
-  const body = rows.map((e) => [String(e.at ?? '').slice(11, 19), e.status ?? '–', codeOf(e), e.msg || '–']);
+  const body = rows.map((e) => [String(e.at ?? '').slice(11, 19), e.status ?? '–', codeOf(e), e.user ?? '–', e.msg || '–']);
+  const users = new Set(rows.map((e) => e.user).filter(Boolean));
+  const who = rows.some((e) => e.user)
+    ? `<p class="dim">${num(users.size)} distinct user id${users.size === 1 ? '' : 's'} in these rows. Ids are hashed, so they show whether one account or many is involved, not who it is.</p>`
+    : '';
   const more = matched > rows.length ? `, showing the newest ${rows.length}` : '';
   return `${head}<p class="dim">${num(matched)} error line${matched === 1 ? '' : 's'}${more}. <b>Status</b> is the HTTP status; <b>Flickr code</b> is Flickr's own error number (Flickr reports most failures as HTTP 200). Newest first.</p>
-<table class="err"><tr><th>Time (UTC)</th><th>Status</th><th>Flickr code</th><th>Message</th></tr>${body.map((r) =>
-    `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td class="msg">${esc(r[3])}</td></tr>`).join('')}</table>
+${who}
+<table class="err"><tr><th>Time (UTC)</th><th>Status</th><th>Flickr code</th><th>User</th><th>Message</th></tr>${body.map((r) =>
+    `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td class="msg">${esc(r[4])}</td></tr>`).join('')}</table>
 <p class="dim">Lines logged before this page existed show a single number that could be either an HTTP status or a Flickr code.</p></body></html>`;
 }
 

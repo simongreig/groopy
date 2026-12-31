@@ -161,7 +161,10 @@ app.get('/auth/logout', (req, res, next) => {
 // ── Auth guard middleware ─────────────────────────────────────────────────────
 
 function requireAuth(req, res, next) {
-  if (req.isAuthenticated()) return next();
+  if (req.isAuthenticated()) {
+    setUser(req.user.nsid); // hashed id, so error lines show who was affected
+    return next();
+  }
   res.status(401).json({ stat: 'fail', code: 401, message: 'Not authenticated' });
 }
 
@@ -200,7 +203,6 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
     if (req.query.group_id) params.group_id = req.query.group_id;
     if (req.query.text)     params.text = req.query.text;
 
-    setUser(req.user.nsid); // one /api/photos call = one page view
     countCall();
     const resp = await flickrClient(req).photos.search(params);
     // Flickr sometimes returns rate-limit as a 200 with stat:fail + code:429

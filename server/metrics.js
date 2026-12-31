@@ -78,11 +78,13 @@ export function logLine(route, status, ms, s) {
 export function errorLine(route, err, extra = {}) {
   const status = err?.status ?? err?.response?.status;
   const code = err?.code ?? err?.body?.code ?? err?.response?.body?.code;
+  const user = als.getStore()?.user;
   return JSON.stringify({
     event: 'err', route,
     ...(status !== undefined ? { status } : {}),
     ...(code !== undefined && code !== null ? { code } : {}),
     msg: String(err?.message ?? 'unknown').slice(0, 200),
+    ...(user ? { user } : {}),
     ...extra,
   });
 }
