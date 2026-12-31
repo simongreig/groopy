@@ -9,6 +9,8 @@
 #   FLICKR_API_SECRET   Flickr API secret
 #   SESSION_SECRET      long random string (openssl rand -hex 32)
 # Optional: DOMAIN_NAME, EXTRA_DOMAIN_NAME, STACK_NAME, AWS_REGION, GROOPY_MSG
+# (GROOPY_MSG is the site banner, HTML allowed; keep double quotes and commas out of it.
+#  Set GROOPY_MSG= to an empty value in the env file to switch the banner off.)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -29,6 +31,8 @@ DOMAIN_NAME="${DOMAIN_NAME:-v2.flickrgroopy.net}"
 EXTRA_DOMAIN_NAME="${EXTRA_DOMAIN_NAME:-}"
 STACK_NAME="${STACK_NAME:-groopy-v2}"
 AWS_REGION="${AWS_REGION:-eu-west-2}"
+DEFAULT_MSG='2027 is Groopy'\''s 20th birthday! New version is being tested. Try it at <a href=https://new.flickrgroopy.net target=_blank rel=noopener>new.flickrgroopy.net</a>'
+GROOPY_MSG="${GROOPY_MSG-$DEFAULT_MSG}"
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 
 echo "==> Assembling Lambda package"
@@ -55,7 +59,7 @@ sam deploy \
     "FlickrApiSecret=${FLICKR_API_SECRET}" \
     "SessionSecret=${SESSION_SECRET}" \
     ${EXTRA_DOMAIN_NAME:+"ExtraDomainName=${EXTRA_DOMAIN_NAME}"} \
-    ${GROOPY_MSG:+"GroopyMsg=${GROOPY_MSG}"}
+    "GroopyMsg=\"${GROOPY_MSG}\""
 
 CF_DOMAIN=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text)
