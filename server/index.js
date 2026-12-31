@@ -431,6 +431,12 @@ app.post('/api/group/join', requireAuth, async (req, res, next) => {
 
     res.json({ ...resp.body, group_id });
   } catch (err) {
+    // Being in the group already is the normal case for "Add Me to All Groups",
+    // not a failure: answer with stat:'fail' (the client shows "Already a
+    // member") without counting or logging it as a server error.
+    if (/already in that group/i.test(String(err?.message ?? ''))) {
+      return res.json({ stat: 'fail', code: err.code, message: err.message, group_id: req.body.group_id });
+    }
     next(err);
   }
 });
