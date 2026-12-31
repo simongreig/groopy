@@ -243,6 +243,14 @@ export default function PhotoTile({ photo, context, groupId, isPending, moveErro
 // ── Move error overlay ────────────────────────────────────────────────────────
 
 const MOVE_ERROR_MESSAGES = {
+  // Flickr says the photo is in the target group but the photo's own list
+  // doesn't show it (a stale record at Flickr). The old group was left alone.
+  'stale-pool': {
+    color: 'text-orange-300',
+    title: 'Flickr record out of sync',
+    detail: "Flickr says this photo is already in the target group, but it isn't really. It was not removed from its current group. Open it on Flickr, remove it from the target group, then try again.",
+    showFlickr: true,
+  },
   3: {
     color: 'text-orange-300',
     title: 'Already in this group',

@@ -23,6 +23,7 @@ import {
   isRateLimit, routeOf, errorLine, statsMiddleware, countCall, countCache, count429, countError, setUser, setUsageKey,
 } from './metrics.js';
 import { opsPage } from './ops.js';
+import { movePhoto } from './move.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -368,35 +369,18 @@ app.post('/api/move', requireAuth, async (req, res, next) => {
     // Cached context for this photo is about to be wrong
     invalidateContext(photo_id);
 
-    // Add to the new group
-    countCall();
-    const addResp = await client.groups.pools.add({
-      api_key: FLICKR_API_KEY,
+    // Add to the new group, then remove from the old one (see move.js for how
+    // Flickr's "already in pool" error is handled safely)
+    const result = await movePhoto(client, {
+      apiKey: FLICKR_API_KEY,
       photo_id,
-      group_id: to_pool,
+      from_pool,
+      to_pool,
+      onCall: countCall,
     });
 
-    // flickr-sdk throws for stat:fail, so this branch is a safety net only
-    if (addResp.body?.stat === 'fail') {
-      return res.json({ stat: 'fail', ...addResp.body, photo_id });
-    }
-
-    // Remove from the old group (if one was supplied)
-    if (from_pool && from_pool !== 'undefined') {
-      try {
-        countCall();
-        await client.groups.pools.remove({
-          api_key: FLICKR_API_KEY,
-          photo_id,
-          group_id: from_pool,
-        });
-      } catch (_) {
-        // Removal failure is non-fatal — photo has already been added
-      }
-    }
-
     invalidateContext(photo_id);
-    res.json({ stat: 'ok', photo_id });
+    res.json(result);
   } catch (err) {
     invalidateContext(req.body?.photo_id);
     // flickr-sdk throws for stat:fail responses (e.g. "Photo already in pool").
