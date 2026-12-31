@@ -27,8 +27,8 @@ set -a; . "./${ENV_FILE}"; set +a
 : "${SESSION_SECRET:?Missing SESSION_SECRET in ${ENV_FILE}}"
 : "${CERTIFICATE_ARN:?Missing CERTIFICATE_ARN - run deploy/request-cert.sh first}"
 
-DOMAIN_NAME="${DOMAIN_NAME:-v2.flickrgroopy.net}"
-EXTRA_DOMAIN_NAME="${EXTRA_DOMAIN_NAME:-}"
+DOMAIN_NAME="${DOMAIN_NAME:-flickrgroopy.net}"
+EXTRA_DOMAIN_NAME="${EXTRA_DOMAIN_NAME-v2.flickrgroopy.net}"
 STACK_NAME="${STACK_NAME:-groopy-v2}"
 AWS_REGION="${AWS_REGION:-eu-west-2}"
 DEFAULT_MSG='2027 is Groopy'\''s 20th birthday! New version is being tested. Try it at <a href=https://new.flickrgroopy.net target=_blank rel=noopener>new.flickrgroopy.net</a>'

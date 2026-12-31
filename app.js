@@ -48,6 +48,18 @@ const app = express();
 // Behind CloudFront/Lambda the original request was HTTPS (see X-Forwarded-Proto)
 app.set('trust proxy', true);
 
+// Sign-in only works on the host named in FLICKR_ORIGIN (Flickr sends the user
+// back there, and the sign-in cookie belongs to the host that started it). So
+// send any sibling hostname (e.g. v2.flickrgroopy.net) to the main one.
+var originHost = null;
+try { originHost = new URL(flickrOptions.origin).hostname; } catch (e) {}
+app.use(function (req, res, next) {
+  if (originHost && req.hostname !== originHost && req.hostname.endsWith('.' + originHost)) {
+    return res.redirect(301, flickrOptions.origin + req.originalUrl);
+  }
+  next();
+});
+
 var path = require('path');
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -125,6 +137,12 @@ app.get('/authcallback', function (req, res) {
   // TODO this should be one cookie storing an object.
   console.log("Sign-in");
   var cookie_content = {};
+  // No Flickr details (e.g. the sign-in was started on another host, or the user
+  // said no): send them round again rather than crashing.
+  if (!req.query.raw || !req.query.raw.user_nsid) {
+    res.redirect('/connect/flickr');
+    return;
+  }
   cookie_content = req.query;
   cookie_content.user_id = req.query.raw.user_nsid ;
 
