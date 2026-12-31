@@ -276,7 +276,17 @@ function lineChart(keys, series, { label, fmt = num, labelOf = dayLabel, yMax: f
       if (v === undefined) { pen = false; return; }
       path += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)} `;
       pen = true;
-      dots.push(`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${keys.length > 40 ? 1.6 : 2.4}" fill="${s.colour}"><title>${esc(k)} ${esc(s.name)}: ${esc(fmt(v))}</title></circle>`);
+      const cx = X(i), cy = Y(v);
+      const text = `${labelOf(k)} · ${s.name}: ${fmt(v)}`;
+      const tw = Math.round(text.length * 6.3 + 12), th = 20;
+      const tx = Math.min(Math.max(cx - tw / 2, 2), W - tw - 2);
+      const ty = cy - th - 8 < 2 ? cy + 9 : cy - th - 8; // flip below the dot near the top edge
+      dots.push(`<g class="dot" tabindex="0" role="img" aria-label="${esc(text)}">`
+        + `<circle class="hit" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="transparent"/>`
+        + `<circle class="pt" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${keys.length > 40 ? 1.6 : 2.4}" fill="${s.colour}"/>`
+        + `<g class="tip"><rect x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" width="${tw}" height="${th}" rx="4"/>`
+        + `<circle cx="${(tx + 8).toFixed(1)}" cy="${(ty + th / 2).toFixed(1)}" r="3.5" fill="${s.colour}"/>`
+        + `<text x="${(tx + 15).toFixed(1)}" y="${(ty + 14).toFixed(1)}">${esc(text)}</text></g></g>`);
     });
     return `<path d="${path}" fill="none" stroke="${s.colour}" stroke-width="1.5"/>${dots.join('')}`;
   }).join('');
@@ -415,6 +425,10 @@ th{color:#888;font-size:12px}.n{text-align:right;font-variant-numeric:tabular-nu
 .key[data-tip]{position:relative;cursor:help;border-bottom:1px dotted #666;outline:none}
 .key[data-tip]:hover::after,.key[data-tip]:focus::after{content:attr(data-tip);position:absolute;left:0;top:1.7em;z-index:10;width:max-content;max-width:260px;padding:6px 8px;background:#2a2a2a;border:1px solid #444;border-radius:6px;color:#ddd;font-size:12px;line-height:1.35;white-space:normal;box-shadow:0 2px 8px #000a}
 svg a:hover rect{opacity:.7}
+.dot{outline:none}.dot .tip{display:none;pointer-events:none}
+.dot:hover .tip,.dot:focus .tip{display:inline}
+.dot:hover .pt,.dot:focus .pt{r:4.5px}
+.dot .tip rect{fill:#2a2a2a;stroke:#555}.dot .tip text{fill:#eee;font-size:11px}
 .err td{vertical-align:top;font-size:13px}.err .msg{word-break:break-word}
 .back{font-size:13px}.back a{color:#7fb3d5;text-decoration:none}
 nav{margin:.6rem 0;font-size:13px}nav a{color:#7fb3d5;margin-right:12px;text-decoration:none}
