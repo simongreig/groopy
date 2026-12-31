@@ -50,14 +50,14 @@ const PARSE = 'parse @message /"route":"(?<route>[a-z]+)","status":(?<status>\\d
 const REQ = `filter @message like /"event":"req"/ | ${PARSE}`;
 
 // Runs one Logs Insights query; returns rows as plain objects
-async function query(queryString, startMs) {
+async function query(queryString, startMs, endMs = Date.now()) {
   // Lambda sets AWS_LAMBDA_LOG_GROUP_NAME; OPS_LOG_GROUP lets a laptop read the real group
   const group = process.env.AWS_LAMBDA_LOG_GROUP_NAME || process.env.OPS_LOG_GROUP;
   if (!group) throw new NoLogGroup();
   const { queryId } = await logs.send(new StartQueryCommand({
     logGroupName: group,
     startTime: Math.floor(startMs / 1000),
-    endTime: Math.floor(Date.now() / 1000),
+    endTime: Math.floor(endMs / 1000),
     queryString,
   }));
   for (let i = 0; i < 40; i++) {
@@ -112,6 +112,53 @@ async function readActiveUsers() {
   const byDay = {};
   for (const row of perDay) byDay[String(row.day).slice(0, 10)] = Number(row.users);
   return { byDay, total: Number(overall[0]?.users ?? 0) };
+}
+
+// ── Error list (the page behind a Health bar) ────────────────────────────────
+
+// Matches the structured "err" lines (metrics.js errorLine) and the two older
+// plain-text formats written before they existed.
+const ERR_FILTER = '/"event":"err"|\\[error\\]|\\[contexts\\] failed/';
+const MAX_ERROR_ROWS = 100;
+
+// Pure: one log message in, a row out (or null if it is not an error line).
+// Older lines log one number that is Flickr's code for Flickr failures and the
+// HTTP status otherwise, so for those we can't tell which it was.
+export function parseErrorLine(message) {
+  const text = String(message ?? '').trim();
+  if (text.startsWith('{')) {
+    try {
+      const o = JSON.parse(text);
+      if (o.event !== 'err') return null;
+      return {
+        route: String(o.route ?? 'other'), status: o.status, code: o.code,
+        msg: String(o.msg ?? ''), method: o.method, photo: o.photo,
+      };
+    } catch { return null; }
+  }
+  let m = /\[error\] ([A-Z]+) ([a-z]+) (\S+): (.*)$/s.exec(text);
+  if (m) return { route: m[2], legacy: m[3], msg: m[4], method: m[1] };
+  m = /\[contexts\] failed for photo (\d+): (.*)$/s.exec(text);
+  if (m) return { route: 'contexts', msg: m[2], photo: m[1] };
+  return null;
+}
+
+// Newest first, for one route on one UTC day
+async function readErrors(route, day) {
+  const start = Date.parse(day);
+  const rows = await query(
+    `fields @timestamp, @message | filter @message like ${ERR_FILTER} | sort @timestamp desc | limit 1000`,
+    start, Math.min(start + DAY, Date.now())
+  );
+  const out = [];
+  let matched = 0;
+  for (const r of rows) {
+    const e = parseErrorLine(r['@message']);
+    if (!e || e.route !== route) continue;
+    matched++;
+    if (out.length < MAX_ERROR_ROWS) out.push({ at: r['@timestamp'], ...e });
+  }
+  return { rows: out, matched };
 }
 
 class NoLogGroup extends Error {}
@@ -192,7 +239,7 @@ const dayLabel = (k) => k.slice(5);
 const hourLabel = (k) => `${k.slice(5, 10)} ${k.slice(11)}:00`;
 
 // series: [{ name, colour, values: { key: number } }] stacked
-function barChart(keys, series, { label, fmt = num, labelOf = dayLabel } = {}) {
+function barChart(keys, series, { label, fmt = num, labelOf = dayLabel, href } = {}) {
   const totals = keys.map((k) => series.reduce((a, s) => a + (s.values[k] ?? 0), 0));
   const yMax = Math.max(1, ...totals);
   const slot = plotW / keys.length;
@@ -205,7 +252,8 @@ function barChart(keys, series, { label, fmt = num, labelOf = dayLabel } = {}) {
       if (!v) return '';
       const h = (v / yMax) * plotH;
       y -= h;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${s.colour}"><title>${esc(k)} ${esc(s.name)}: ${esc(fmt(v))}</title></rect>`;
+      const rect = `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${s.colour}"><title>${esc(k)} ${esc(s.name)}: ${esc(fmt(v))}${href ? ' (click for details)' : ''}</title></rect>`;
+      return href ? `<a href="${esc(href(k, s.name))}">${rect}</a>` : rect;
     }).join('');
     return segs || `<rect x="${x.toFixed(1)}" y="${PAD_T + plotH - 1}" width="${barW.toFixed(1)}" height="1" fill="#333"><title>${esc(k)}: 0</title></rect>`;
   }).join('');
@@ -239,8 +287,22 @@ function lineChart(keys, series, { label, fmt = num, labelOf = dayLabel, yMax: f
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(label)}">${axes(keys, yMax, fmt, labelOf)}${refLine}${lines}</svg>`;
 }
 
-const legend = (series) => `<div class="legend">${series.map((s) =>
-  `<span class="key"><i style="background:${s.colour}"></i>${esc(s.name)}</span>`).join('')}</div>`;
+// What each legend entry means, shown as a tooltip (hover, or tap/focus on a phone).
+const LEGEND_TIPS = {
+  photos: 'Loading a page of your photos: one Flickr search call per page view (/api/photos).',
+  contexts: 'Looking up which groups a single photo is in: one Flickr call per photo, cached for a while (/api/contexts).',
+  move: 'Moving a photo between groups using the coloured tile buttons (/api/move).',
+  join: 'Joining one Flickr group, one call per group, when someone uses "Add Me to All Groups" (/api/group/join). Errors here are mostly Flickr saying the account is already a member, which is harmless.',
+  'photos p50': 'Photos page load, typical time: half of requests were faster than this.',
+  'photos p95': 'Photos page load, slow end: 95% of requests were faster than this.',
+  'contexts p50': 'Group lookup for one photo, typical time: half of requests were faster than this.',
+  'contexts p95': 'Group lookup for one photo, slow end: 95% of requests were faster than this.',
+};
+
+const legend = (series) => `<div class="legend">${series.map((s) => {
+  const tip = LEGEND_TIPS[s.name];
+  return `<span class="key"${tip ? ` data-tip="${esc(tip)}" tabindex="0"` : ''}><i style="background:${s.colour}"></i>${esc(s.name)}</span>`;
+}).join('')}</div>`;
 
 const stat = (value, caption) => `<div class="stat"><div class="big">${esc(value)}</div><div class="dim">${esc(caption)}</div></div>`;
 
@@ -322,8 +384,8 @@ function healthSection(r, days) {
   const series = ERROR_SOURCES.map((s, i) => ({ name: s, colour: PALETTE[i], values: r.value[i] }));
   const total = series.reduce((a, s) => a + sumOf(s.values), 0);
   return `${stat(num(total), 'errors in the last 30 days (not counting 429s)')}
-${legend(series)}${barChart(days, series, { label: 'Daily non-429 errors by source' })}
-<p class="dim">Server 500s, plus contexts lookups that failed for a reason other than rate limiting.</p>`;
+${legend(series)}${barChart(days, series, { label: 'Daily non-429 errors by source', href: (day, route) => `/ops?route=${encodeURIComponent(route)}&day=${day}` })}
+<p class="dim">Server 500s, plus contexts lookups that failed for a reason other than rate limiting. Click a bar to see the errors behind it.</p>`;
 }
 
 function usageSection(r, days) {
@@ -350,6 +412,11 @@ th{color:#888;font-size:12px}.n{text-align:right;font-variant-numeric:tabular-nu
 .stats{display:flex;gap:2rem;flex-wrap:wrap}.stat{margin-bottom:.4rem}
 .legend{font-size:12px;color:#aaa;margin:4px 0 8px}.key{margin-right:12px}
 .key i{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:middle}
+.key[data-tip]{position:relative;cursor:help;border-bottom:1px dotted #666;outline:none}
+.key[data-tip]:hover::after,.key[data-tip]:focus::after{content:attr(data-tip);position:absolute;left:0;top:1.7em;z-index:10;width:max-content;max-width:260px;padding:6px 8px;background:#2a2a2a;border:1px solid #444;border-radius:6px;color:#ddd;font-size:12px;line-height:1.35;white-space:normal;box-shadow:0 2px 8px #000a}
+svg a:hover rect{opacity:.7}
+.err td{vertical-align:top;font-size:13px}.err .msg{word-break:break-word}
+.back{font-size:13px}.back a{color:#7fb3d5;text-decoration:none}
 nav{margin:.6rem 0;font-size:13px}nav a{color:#7fb3d5;margin-right:12px;text-decoration:none}
 `;
 
@@ -379,8 +446,43 @@ ${note}${noGroup ? '' : sections.map(([id, title, sub, body]) => `<section id="$
 </body></html>`;
 }
 
-export async function opsPage(_req, res) {
+// Pure: the list of errors behind one Health bar
+export function renderErrorPage({ route, day, result }) {
+  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Groopy ops: ${esc(route)} errors ${esc(day)}</title><style>${CSS}</style></head><body>
+<p class="back"><a href="/ops#health">&larr; Back to ops</a></p>
+<h1>${esc(route)} errors on ${esc(day)} (UTC)</h1>`;
+  if (!result.ok) return `${head}${unavailable(result)}</body></html>`;
+  const { rows, matched } = result.value;
+  if (!rows.length) {
+    return `${head}<p class="dim">No error lines found. They may have aged out of the 30-day log retention, or this error was not logged.</p></body></html>`;
+  }
+  const codeOf = (e) => (e.code !== undefined ? String(e.code) : e.legacy !== undefined ? `${e.legacy} (HTTP status or Flickr code)` : '–');
+  const body = rows.map((e) => [String(e.at ?? '').slice(11, 19), e.status ?? '–', codeOf(e), e.msg || '–']);
+  const more = matched > rows.length ? `, showing the newest ${rows.length}` : '';
+  return `${head}<p class="dim">${num(matched)} error line${matched === 1 ? '' : 's'}${more}. <b>Status</b> is the HTTP status; <b>Flickr code</b> is Flickr's own error number (Flickr reports most failures as HTTP 200). Newest first.</p>
+<table class="err"><tr><th>Time (UTC)</th><th>Status</th><th>Flickr code</th><th>Message</th></tr>${body.map((r) =>
+    `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td class="msg">${esc(r[3])}</td></tr>`).join('')}</table>
+<p class="dim">Lines logged before this page existed show a single number that could be either an HTTP status or a Flickr code.</p></body></html>`;
+}
+
+export async function opsPage(req, res) {
   res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+  if (req.query?.route !== undefined || req.query?.day !== undefined) {
+    const route = String(req.query.route ?? '');
+    const day = String(req.query.day ?? '');
+    if (!ROUTES.includes(route) || !dayAxis().includes(day)) {
+      return res.status(400).type('text/plain').send('Unknown route or day');
+    }
+    try {
+      const result = await settle(() => readErrors(route, day));
+      return res.type('html').send(renderErrorPage({ route, day, result }));
+    } catch (err) {
+      console.error('[ops] failed to build error page:', err.name ?? 'Error');
+      return res.status(502).type('text/plain').send('Could not read errors');
+    }
+  }
   try {
     res.type('html').send(renderPage(await load()));
   } catch (err) {

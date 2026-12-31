@@ -69,6 +69,24 @@ export function logLine(route, status, ms, s) {
   });
 }
 
+// One line per failure, read back by the /ops error list (server/ops.js).
+//   {"event":"err","route":"join","status":200,"code":5,"msg":"Account is already in that group"}
+// status is the HTTP status seen by the SDK, code is Flickr's own error code
+// (stat:"fail" replies come back as HTTP 200 with a code). The message is
+// capped and the raw error object is never logged: it carries the user's
+// OAuth token in request URLs and headers.
+export function errorLine(route, err, extra = {}) {
+  const status = err?.status ?? err?.response?.status;
+  const code = err?.code ?? err?.body?.code ?? err?.response?.body?.code;
+  return JSON.stringify({
+    event: 'err', route,
+    ...(status !== undefined ? { status } : {}),
+    ...(code !== undefined && code !== null ? { code } : {}),
+    msg: String(err?.message ?? 'unknown').slice(0, 200),
+    ...extra,
+  });
+}
+
 // Express middleware: wrap each API request and log its totals when it ends
 export function statsMiddleware(req, res, next) {
   const route = routeOf(req.originalUrl);
