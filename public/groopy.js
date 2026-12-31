@@ -381,7 +381,12 @@
         // Flickr refused the search (e.g. rate limit). There is no photos list,
         // so show the message instead of spinning forever.
         if (response.data.stat == "fail" || !response.data.photos) {
-          $scope.error_string = "Flickr is busy right now, please try again in a few minutes. (" + (response.data.message || "no photos returned") + ")";
+          if (response.data.code == 429) {
+            // Flickr limits each API key to 3600 calls an hour; Groopy has used them up.
+            $scope.error_string = "Groopy has made too many requests to Flickr and is being limited. Please try again in an hour.";
+          } else {
+            $scope.error_string = "Flickr returned an error, please try again shortly. (" + (response.data.message || "no photos returned") + ")";
+          }
           $scope.details = null;
           return;
         }
