@@ -112,8 +112,8 @@ Resources:
               return q.value === '' ? k : k + '=' + q.value;
             }).join('&');
             return {
-              statusCode: 301,
-              statusDescription: 'Moved Permanently',
+              statusCode: 302,
+              statusDescription: 'Found',
               headers: { location: { value: 'https://${DomainName}' + request.uri + (qs ? '?' + qs : '') } }
             };
           }
