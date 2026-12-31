@@ -235,8 +235,11 @@ function axes(keys, yMax, fmt, labelOf) {
 <text x="${PAD_L - 6}" y="${PAD_T + plotH}" fill="#888" font-size="11" text-anchor="end">${esc(fmt(0))}</text>${xs}`;
 }
 
-const dayLabel = (k) => k.slice(5);
-const hourLabel = (k) => `${k.slice(5, 10)} ${k.slice(11)}:00`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// '2026-12-31' -> '31-Dec'
+const shortDay = (iso) => `${iso.slice(8, 10)}-${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
+const dayLabel = (k) => shortDay(k);
+const hourLabel = (k) => `${shortDay(k)} ${k.slice(11)}:00`;
 
 // series: [{ name, colour, values: { key: number } }] stacked
 function barChart(keys, series, { label, fmt = num, labelOf = dayLabel, href } = {}) {
@@ -464,9 +467,9 @@ ${note}${noGroup ? '' : sections.map(([id, title, sub, body]) => `<section id="$
 export function renderErrorPage({ route, day, result }) {
   const head = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Groopy ops: ${esc(route)} errors ${esc(day)}</title><style>${CSS}</style></head><body>
+<title>Groopy ops: ${esc(route)} errors ${esc(shortDay(day))}</title><style>${CSS}</style></head><body>
 <p class="back"><a href="/ops#health">&larr; Back to ops</a></p>
-<h1>${esc(route)} errors on ${esc(day)} (UTC)</h1>`;
+<h1>${esc(route)} errors on ${esc(shortDay(day))} (UTC)</h1>`;
   if (!result.ok) return `${head}${unavailable(result)}</body></html>`;
   const { rows, matched } = result.value;
   if (!rows.length) {
