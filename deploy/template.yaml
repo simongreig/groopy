@@ -91,6 +91,35 @@ Resources:
       LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api'
       RetentionInDays: 30
 
+  # Sign-in must start and finish on DomainName: the sign-in cookie belongs to
+  # the host that set it, and Flickr sends the user back to DomainName. CloudFront
+  # (not Lambda) knows the visitor's hostname, so any other alias is redirected here.
+  HostRedirectFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-host-redirect'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Redirect secondary hostnames to the main one
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host.value;
+          if (host !== '${DomainName}') {
+            var qs = Object.keys(request.querystring).map(function (k) {
+              var q = request.querystring[k];
+              return q.value === '' ? k : k + '=' + q.value;
+            }).join('&');
+            return {
+              statusCode: 301,
+              statusDescription: 'Moved Permanently',
+              headers: { location: { value: 'https://${DomainName}' + request.uri + (qs ? '?' + qs : '') } }
+            };
+          }
+          return request;
+        }
+
   # One origin: the whole app (static files and API) is served by Express.
   # Nothing is cached and every cookie/query string is forwarded, so behaviour
   # matches the Lightsail deployment.
@@ -131,6 +160,9 @@ Resources:
           CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
           # Managed: AllViewerExceptHostHeader (forwards cookies + query strings)
           OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt HostRedirectFunction.FunctionARN
 
 Outputs:
   DistributionId:
