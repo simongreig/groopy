@@ -31,7 +31,7 @@ function ErrorCard({ error, onRetry }) {
       </h2>
       <p className="text-white/60 text-sm max-w-sm leading-relaxed">
         {isRateLimited
-          ? "We've made too many requests to Flickr in a short time and they've temporarily blocked us. This usually clears within 24 hours — come back tomorrow and everything should be back to normal."
+          ? "Groopy has made too many requests to Flickr and is being limited. Please try again in an hour."
           : (error?.message || 'An unexpected error occurred. Please try again.')}
       </p>
       <button
