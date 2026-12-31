@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { Dropdown, DropdownItem } from './Dropdown.jsx';
 import { GROOPY_GROUPS } from '../lib/groups.js';
+import { PER_PAGE_OPTIONS } from '../lib/pageSizes.js';
 
 const SORT_OPTIONS = [
   { api: 'date-posted-desc', label: 'Most Recently Posted' },
@@ -11,8 +12,6 @@ const SORT_OPTIONS = [
   { api: 'interestingness-asc',  label: 'Least Interesting' },
   { api: 'relevance',        label: 'Relevance' },
 ];
-
-const PER_PAGE_OPTIONS = ['25', '50', '75', '100'];
 
 const GROUP_OPTIONS = [
   { id: 'all', label: 'All Photos' },

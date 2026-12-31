@@ -192,7 +192,7 @@ app.get('/api/photos', requireAuth, async (req, res, next) => {
       user_id: req.user.nsid,
       privacy_filter: 1,
       extras: 'views,url_q,url_n,url_z,url_b,count_faves',
-      per_page: Math.min(Number(req.query.per_page) || 25, 100),
+      per_page: Math.min(Number(req.query.per_page) || 24, 96),
       page: Number(req.query.page) || 1,
     };
 

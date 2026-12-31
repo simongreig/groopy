@@ -1,4 +1,5 @@
 import Dialog from './Dialog.jsx';
+import { PER_PAGE_OPTIONS } from '../lib/pageSizes.js';
 
 export function AboutDialog({ onClose }) {
   return (
@@ -57,7 +58,7 @@ export function HelpDialog({ onClose }) {
 }
 
 export function ConfigDialog({ perPage, onPerPageChange, onClose }) {
-  const options = ['25', '50', '75', '100'];
+  const options = PER_PAGE_OPTIONS;
 
   return (
     <Dialog title="Advanced Settings" onClose={onClose} width="w-[420px]">

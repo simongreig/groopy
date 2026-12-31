@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { GROOPY_GROUPS } from './lib/groups.js';
+import { PER_PAGE_OPTIONS, DEFAULT_PER_PAGE } from './lib/pageSizes.js';
 import Toolbar        from './components/Toolbar.jsx';
 import PhotoGrid      from './components/PhotoGrid.jsx';
 import Pagination     from './components/Pagination.jsx';
@@ -73,7 +74,10 @@ export default function App() {
   // Filters
   const [sort,    setSort]    = useState(readPref('groopy.sort', 'date-posted-desc'));
   const [groupId, setGroupId] = useState(readPref('groopy.group', 'all'));
-  const [perPage, setPerPage] = useState(() => String(Math.min(Number(readPref('groopy.perPage', '25')) || 25, 100)));
+  const [perPage, setPerPage] = useState(() => {
+    const saved = readPref('groopy.perPage', DEFAULT_PER_PAGE);
+    return PER_PAGE_OPTIONS.includes(saved) ? saved : DEFAULT_PER_PAGE;
+  });
   const [search,  setSearch]  = useState(getInitialSearch);
   const [page,    setPage]    = useState(1);
   const [retryKey, setRetryKey] = useState(0);
