@@ -38,7 +38,7 @@ export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 echo "==> Assembling Lambda package"
 rm -rf .lambda
 mkdir .lambda
-cp -R app.js bin public package.json package-lock.json .lambda/
+cp -R app.js contexts.js bin public package.json package-lock.json .lambda/
 cp deploy/run.sh .lambda/run.sh
 chmod +x .lambda/run.sh
 (cd .lambda && npm ci --omit=dev --ignore-scripts)
