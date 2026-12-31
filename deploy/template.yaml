@@ -34,8 +34,8 @@ Parameters:
     AllowedValues: [read, write, delete]
   GroopyMsg:
     Type: String
-    Default: ''
-    Description: Optional site banner message (shown by the app from /message).
+    Default: '2027 is Groopy''s 20th birthday! New version is being tested. Try it at <a href="https://new.flickrgroopy.net" target="_blank" rel="noopener">new.flickrgroopy.net</a>'
+    Description: Site banner message (shown by the app from /message). May contain a link.
 
 Conditions:
   HasExtraDomain: !Not [!Equals [!Ref ExtraDomainName, '']]

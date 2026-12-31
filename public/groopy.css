@@ -433,6 +433,11 @@ a.goodbyeLink:link {
   opacity: 0.8;
 }
 
+.groopy-site-message a {
+  color: #FFFFFF;
+  text-decoration: underline;
+}
+
 .groopy-site-message-inner {
   width: 750px;
   margin-left: auto;

@@ -326,7 +326,9 @@
           } else {
             msgdiv.style.display = "block";
           }
-        $scope.site_message = response.data;
+        // The message comes from the server's GROOPY_MSG setting (set by the site
+        // owner), so it may contain a link.
+        $scope.site_message = $sce.trustAsHtml(response.data);
       });
 
 
