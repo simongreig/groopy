@@ -8,6 +8,10 @@ var cookieParser = require('cookie-parser');
 var compression = require('compression');
 var Grant = require('grant').express()
 const Flickr = require('flickr-sdk')
+const { createContextCache } = require('./contexts')
+
+// Pool lookups: cached for 5 minutes, at most 5 Flickr calls at once per instance.
+const contexts = createContextCache({ ttlMs: 5 * 60 * 1000, max: 5000, concurrency: 5 })
 
 
 // NOTE: Groopy needs two .env files to run.  .env.local and .env.prod
@@ -294,10 +298,15 @@ app.get('/photo/:photo_id', function (req, res) {
 
 
   var start = new Date().getTime();
-  frickr(req).photos.getAllContexts(params).then(function (resp) {
-    resp.body.id = req.params.photo_id;
-    resp.body.flickr_time_taken = new Date().getTime() - start;
-    res.end(JSON.stringify(resp.body));
+  // Served from the cache when possible; at most CONTEXT_CONCURRENCY Flickr calls at once.
+  contexts.lookup(String(req.params.photo_id), function () {
+    return frickr(req).photos.getAllContexts(params).then(function (resp) {
+      return resp.body;
+    });
+  }).then(function (body) {
+    body.id = req.params.photo_id;
+    body.flickr_time_taken = new Date().getTime() - start;
+    res.end(JSON.stringify(body));
   }).catch(function (err) {
     fail(res, err);
   });
@@ -325,6 +334,9 @@ app.get('/move/:photo_id/:from_pool/:to_pool', function (req, res) {
   result.id = req.params.photo_id;
   result.from_pool = req.params.from_pool;
   result.to_pool = req.params.to_pool;
+
+  // The cached pool list for this photo is about to be wrong.
+  contexts.invalidate(String(req.params.photo_id));
 
   var params = {
     api_key: flickrOptions.api_key,
